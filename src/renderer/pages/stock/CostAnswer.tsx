@@ -33,6 +33,8 @@ export function CostAnswer({
   const currency = settings?.general.currency ?? 'USD'
   const unit = unitShort(product.unit, t)
   const [editing, setEditing] = useState(false)
+  // Raw text while editing so the field can be cleared; only a real number reaches the parent.
+  const [draft, setDraft] = useState('')
 
   const newCost = preview ? round2(preview.newCost) : product.costPrice
   const delta = round2(newCost - product.costPrice)
@@ -93,9 +95,20 @@ export function CostAnswer({
               min={0}
               step={0.01}
               className="h-8 w-28 text-right tabular-nums"
-              value={selling}
-              onChange={(e) => onSellingChange(Number(e.target.value))}
-              onBlur={() => setEditing(false)}
+              value={draft}
+              onChange={(e) => {
+                const raw = e.target.value
+                setDraft(raw)
+                // Let the field go empty; don't snap to 0 or emit 0 while typing.
+                if (raw.trim() === '') return
+                const n = Number(raw)
+                if (Number.isFinite(n)) onSellingChange(Math.max(0, n))
+              }}
+              onBlur={() => {
+                // Empty/invalid draft restores the current price; valid input already committed.
+                if (draft.trim() === '' || !Number.isFinite(Number(draft))) onSellingChange(selling)
+                setEditing(false)
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault()
@@ -106,7 +119,15 @@ export function CostAnswer({
           ) : (
             <span className="flex items-center gap-1">
               <span className="tabular-nums">{formatMoney(selling, currency)}</span>
-              <Button type="button" variant="ghost" size="xs" onClick={() => setEditing(true)}>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => {
+                  setDraft(String(selling))
+                  setEditing(true)
+                }}
+              >
                 {t('stock.edit')}
               </Button>
             </span>

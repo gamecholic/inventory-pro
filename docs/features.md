@@ -617,9 +617,12 @@ Read-only header: name, barcode, current stock badge, and `Change`.
 
 - **Quantity**: whole units, min 1, default 1, unit suffix.
 - **Total paid**: the amount the invoice says, default = current cost × 1. A
-  `Enter unit cost instead` toggle swaps this field to a unit cost and back; the
-  other number is shown underneath as a derived hint (`= $11.50 per pc`). Neither
-  field is ever recomputed against itself, so decimals type cleanly.
+  `Total paid / Unit cost` segmented control (shadcn Tabs) picks which number
+  the field takes; the label names what is expected and the active mode is
+  always visible, never an instruction-styled hint. The other number is shown
+  underneath as a read-only derived hint (`= $11.50 per pc`); switching modes
+  carries the value across. Neither field is ever recomputed against itself,
+  so decimals type cleanly.
 - **Note**: optional single line, revealed by `Add note`. Saved as the reason
   (`Stock adjustment` when empty).
 - `Ctrl+Enter` saves. The save bar shows `qty · total` and the save button.

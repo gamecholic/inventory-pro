@@ -3,10 +3,12 @@ import { Controller, useForm } from 'react-hook-form'
 import type { Resolver } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useTranslation } from 'react-i18next'
+import { Repeat } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { CURRENCY_SYMBOLS, formatMoney, round2 } from '@shared/money'
 import { computeAdjustment, stockAdjustInput, type StockAdjustInput } from '@shared/stock'
@@ -58,7 +60,8 @@ export function StockInView({
     }
   })
 
-  const qty = form.watch('quantity') ?? 0
+  // `quantity` may be a raw '' while the user clears the field; anything not a positive number counts as 0.
+  const qty = Number(form.watch('quantity')) || 0
   const selling = form.watch('newSellingPrice') ?? product.sellingPrice
 
   const amountPaid = mode === 'total' ? Number(amountText) || 0 : (Number(unitText) || 0) * qty
@@ -71,14 +74,12 @@ export function StockInView({
         )
       : null
 
-  const toggleMode = (): void => {
-    if (mode === 'total') {
-      setUnitText(String(round2(unitCost)))
-      setMode('unit')
-    } else {
-      setAmountText(String(round2(amountPaid)))
-      setMode('total')
-    }
+  // Switching keeps the number: the other field is seeded with the derived value.
+  const setAmountMode = (next: AmountMode): void => {
+    if (next === mode) return
+    if (next === 'unit') setUnitText(String(round2(unitCost)))
+    else setAmountText(String(round2(amountPaid)))
+    setMode(next)
   }
 
   const submit = form.handleSubmit((values) => {
@@ -135,15 +136,18 @@ export function StockInView({
                 <StockBadge qty={product.stockQty} unit={product.unit} threshold={product.minStock} />
               </div>
             </div>
-            <Button type="button" variant="ghost" size="sm" onClick={onChangeProduct}>
-              {t('stock.changeProduct')}
+            <Button type="button" variant="outline" size="sm" onClick={onChangeProduct}>
+              <Repeat /> {t('stock.changeProduct')}
             </Button>
           </div>
 
           <div className="rounded-xl border border-border bg-card p-4">
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="stock-qty">{t('stock.howMany')}</Label>
+                {/* min-h-9 matches the segmented control's height so both inputs share one baseline. */}
+                <Label htmlFor="stock-qty" className="flex min-h-9 items-end">
+                  {t('stock.howMany')}
+                </Label>
                 <Controller
                   name="quantity"
                   control={form.control}
@@ -156,8 +160,13 @@ export function StockInView({
                           min={1}
                           step={1}
                           className="pr-14 tabular-nums"
-                          value={field.value}
-                          onChange={(e) => field.onChange(Math.max(0, Math.round(Number(e.target.value) || 0)))}
+                          value={field.value ?? ''}
+                          onChange={(e) => {
+                            const raw = e.target.value
+                            // Let the field go empty while editing instead of snapping to 0.
+                            if (raw === '') field.onChange('')
+                            else field.onChange(Math.max(0, Math.round(Number(raw) || 0)))
+                          }}
                         />
                         <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground">
                           {unit}
@@ -172,47 +181,56 @@ export function StockInView({
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="stock-amount">
-                  {mode === 'total' ? t('stock.totalPaid') : t('stock.unitCost')}
-                </Label>
-                <div className="relative">
-                  <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-muted-foreground">
-                    {CURRENCY_SYMBOLS[currency]}
-                  </span>
-                  <Input
-                    id="stock-amount"
-                    type="number"
-                    min={0}
-                    step={0.01}
-                    className="pl-7 tabular-nums"
-                    value={mode === 'total' ? amountText : unitText}
-                    onChange={(e) => {
-                      const raw = e.target.value
-                      if (mode === 'total') setAmountText(raw)
-                      else setUnitText(raw)
-                    }}
-                  />
-                </div>
+                <Tabs
+                  value={mode}
+                  onValueChange={(value) => setAmountMode(value as AmountMode)}
+                  className="gap-1.5"
+                >
+                  {/* Segmented control names what the field below expects — not a hint, not a hidden toggle. */}
+                  <TabsList className="w-full" aria-label={t('stock.amountMode')}>
+                    <TabsTrigger value="total" className="flex-1">
+                      {t('stock.totalPaid')}
+                    </TabsTrigger>
+                    <TabsTrigger value="unit" className="flex-1">
+                      {t('stock.unitCost')}
+                    </TabsTrigger>
+                  </TabsList>
+                  <div className="relative">
+                    <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-muted-foreground">
+                      {CURRENCY_SYMBOLS[currency]}
+                    </span>
+                    <Input
+                      id="stock-amount"
+                      type="number"
+                      min={0}
+                      step={0.01}
+                      aria-label={mode === 'total' ? t('stock.totalPaid') : t('stock.unitCost')}
+                      className="pl-7 tabular-nums"
+                      value={mode === 'total' ? amountText : unitText}
+                      onChange={(e) => {
+                        const raw = e.target.value
+                        if (mode === 'total') setAmountText(raw)
+                        else setUnitText(raw)
+                      }}
+                    />
+                  </div>
+                </Tabs>
               </div>
             </div>
 
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs text-muted-foreground tabular-nums">
-                {mode === 'total'
-                  ? t('stock.derivedUnit', {
-                      money: formatMoney(round2(unitCost), currency),
-                      unit
-                    })
-                  : t('stock.derivedTotal', {
-                      money: formatMoney(round2(amountPaid), currency),
-                      qty,
-                      unit
-                    })}
-              </p>
-              <Button type="button" variant="ghost" size="xs" onClick={toggleMode}>
-                {mode === 'total' ? t('stock.useUnit') : t('stock.useTotal')}
-              </Button>
-            </div>
+            {/* Read-only derived hint on its own line; never sits next to a control. */}
+            <p className="mt-2 text-xs text-muted-foreground tabular-nums">
+              {mode === 'total'
+                ? t('stock.derivedUnit', {
+                    money: formatMoney(round2(unitCost), currency),
+                    unit
+                  })
+                : t('stock.derivedTotal', {
+                    money: formatMoney(round2(amountPaid), currency),
+                    qty,
+                    unit
+                  })}
+            </p>
 
             <Separator className="my-3" />
 

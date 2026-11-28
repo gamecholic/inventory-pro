@@ -10,12 +10,18 @@ import { defineConfig } from '@playwright/test'
  * `npm run build:web && playwright test` explicitly. Do not run
  * `npx playwright test` directly from a clean clone.
  */
+const isCI = !!process.env.CI
+
 export default defineConfig({
   testDir: 'e2e',
   timeout: 45_000,
   expect: { timeout: 10_000 },
+  retries: isCI ? 1 : 0,
+  workers: isCI ? 2 : undefined,
+  reporter: isCI ? [['github'], ['html', { open: 'never' }]] : [['list']],
   use: {
     trace: 'on-first-retry',
-    screenshot: 'only-on-failure'
+    screenshot: 'only-on-failure',
+    video: 'retain-on-failure'
   }
 })

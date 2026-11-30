@@ -11,5 +11,10 @@
     "useDefineForClassFields": true,
     "noEmit": true
   },
-  "files": []
+  "files": [],
+  "references": [
+    { "path": "./tsconfig.web.json" },
+    { "path": "./tsconfig.node.json" },
+    { "path": "./tsconfig.e2e.json" }
+  ]
 }

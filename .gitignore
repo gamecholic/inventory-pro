@@ -11,3 +11,4 @@ test-results/
 databasetest/
 db-location.json
 .openchamber/
+.openidea

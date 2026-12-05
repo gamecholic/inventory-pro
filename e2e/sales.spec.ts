@@ -66,3 +66,42 @@ test('sales list → details → cancel restores stock', async ({ page }) => {
   // Return button is present but disabled (features §6.5).
   await expect(page.getByRole('button', { name: 'Process Return' })).toBeDisabled()
 })
+
+test('edit active sale date: blocks future date and saves yesterday while keeping receipt #', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const created = await page.evaluate(
+    (id) =>
+      window.api.sales.complete({
+        lines: [{ productId: id, qty: 1 }],
+        discount: { type: 'fixed', value: 0 },
+        paymentMethod: 'cash',
+        cashAmount: 40,
+        cardAmount: null
+      }),
+    productId
+  )
+
+  await page.getByRole('link', { name: 'Sales History' }).click()
+  await page.getByRole('row', { name: new RegExp(created.receiptNo) }).click()
+  await expect(page.getByText('Sale Details')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Edit Date' }).click()
+
+  // Future date is blocked client-side.
+  const tomorrow = new Date(Date.now() + 86_400_000)
+  const p = (n: number) => String(n).padStart(2, '0')
+  const tomorrowInput = `${tomorrow.getFullYear()}-${p(tomorrow.getMonth() + 1)}-${p(tomorrow.getDate())}`
+  await page.locator('#edit-sale-date').fill(tomorrowInput)
+  await expect(page.getByText('Sale date cannot be in the future.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Save Date' })).toBeDisabled()
+
+  // Selecting Yesterday enables Save Date and updates the displayed date while preserving receipt #.
+  await page.getByRole('button', { name: 'Yesterday' }).click()
+  await page.getByRole('button', { name: 'Save Date' }).click()
+  await expect(page.getByText('Sale date updated.')).toBeVisible()
+
+  const yesterday = new Date(Date.now() - 86_400_000)
+  const expectedDate = `${p(yesterday.getMonth() + 1)}/${p(yesterday.getDate())}/${yesterday.getFullYear()}`
+  await expect(page.getByText(new RegExp(`^${expectedDate} `)).first()).toBeVisible()
+  await expect(page.getByText(created.receiptNo).first()).toBeVisible()
+})

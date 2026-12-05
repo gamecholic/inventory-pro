@@ -437,7 +437,12 @@ Dialog rules:
 - Footer: `Cancel` + `Complete Sale`. While saving, `Complete Sale` shows
   `Processing...` and is disabled.
 - `Complete Sale` is disabled when: cash amount is empty, or split
-  cash + card < total, or already processing.
+  cash + card < total, or sale date is invalid/future, or already processing.
+- Optional `Sale Date`: defaults to `Now` (current time). Clicking `Change`
+  reveals date and time inputs (plus a `Yesterday` shortcut and
+  `Reset to now`) for entering late/forgotten sales. Future dates/times are
+  rejected. When a past date/time is set, both the recorded sale timestamp
+  and the generated `Receipt #` (`INV-YYYYMMDD-HHmmss`) use it.
 - Empty cart: message to add items before proceeding.
 
 ### 3.9 Cash Payment Details
@@ -700,7 +705,8 @@ Side panel opened via `View Details` or row click. Title `Sale Details` +
 `Close` button.
 
 - Header receipt-style: business name, address (if set), phone (if set),
-  email (if set), date, receipt number. Red `Canceled` label if canceled.
+  email (if set), date & time (with `Edit Date` action for active sales),
+  receipt number. Red `Canceled` label if canceled.
 - Items table: Item (product name; shows `Unknown Product` if the product was
   later deleted) | Qty (quantity + unit) | Price (unit price) | Total (line
   total).
@@ -740,6 +746,14 @@ Side panel opened via `View Details` or row click. Title `Sale Details` +
 - Buttons: `Confirm Cancellation` / `Cancel`.
 - Success: sale canceled message, list refreshes, detail panel updates to
   `Canceled` with strikethrough. Error message if cancellation fails.
+
+### 6.7 Edit Sale Date
+
+- Available in the detail panel for active (non-canceled) sales via `Edit Date`.
+- Opens inline date and time inputs (plus a `Yesterday` shortcut) pre-filled
+  with the sale's current date and time; future dates/times are rejected.
+- Saving updates the sale's recorded timestamp while keeping the original
+  `Receipt #` unchanged, and refreshes Sales History, Dashboard, and Reports.
 
 ---
 

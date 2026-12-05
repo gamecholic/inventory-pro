@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isoDateTime } from './api'
 
 export type DiscountType = 'fixed' | 'percent' | 'settotal'
 
@@ -97,6 +98,7 @@ export const checkoutInput = z.object({
   discount: discountInput,
   paymentMethod: z.enum(['cash', 'card', 'split']),
   cashAmount: z.number().min(0).nullable().default(null),
-  cardAmount: z.number().min(0).nullable().default(null)
+  cardAmount: z.number().min(0).nullable().default(null),
+  saleDate: isoDateTime.optional()
 })
 export type CheckoutInput = z.infer<typeof checkoutInput>

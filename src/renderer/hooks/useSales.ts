@@ -47,3 +47,25 @@ export function useCancelSale() {
     }
   })
 }
+
+export function useUpdateSaleDate() {
+  const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, createdAt }: { id: number; createdAt: string }) => window.api.sales.updateDate(id, createdAt),
+    onSuccess: (detail) => {
+      queryClient.setQueryData(saleKey(detail.id), detail)
+      void queryClient.invalidateQueries({ queryKey: ['sales'] })
+      void queryClient.invalidateQueries({
+        predicate: (q) => {
+          const k = String(q.queryKey[0] ?? '')
+          return k.startsWith('dash-') || k.startsWith('report-')
+        }
+      })
+      toast.success(t('sales.dateUpdated'))
+    },
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : t('sales.dateUpdateFailed'))
+    }
+  })
+}

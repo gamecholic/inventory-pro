@@ -325,7 +325,16 @@ export const en = {
         cancelSaleTitle: 'Cancel this sale?',
         cancelSaleDesc: 'Cancellation returns all items to inventory for {{receipt}} ({{date}}). It cannot be undone.',
         canceledMsg: 'Sale canceled.',
-        cancelFailed: 'Cancellation failed.'
+        cancelFailed: 'Cancellation failed.',
+        editDate: 'Edit Date',
+        saveDate: 'Save Date',
+        dateLabel: 'Date',
+        timeLabel: 'Time',
+        yesterday: 'Yesterday',
+        invalidDateError: 'Enter a valid date and time.',
+        futureDateError: 'Sale date cannot be in the future.',
+        dateUpdated: 'Sale date updated.',
+        dateUpdateFailed: 'Failed to update sale date.'
       },
       pos: {
         title: 'Point of Sale',
@@ -378,6 +387,10 @@ export const en = {
         totalPayment: 'Total Payment',
         cancel: 'Cancel',
         completeSale: 'Complete Sale',
+        saleDate: 'Sale Date',
+        saleDateNow: 'Now',
+        changeSaleDate: 'Change',
+        resetSaleDate: 'Reset to now',
         processing: 'Processing...',
         addItemsFirst: 'Add items before proceeding.',
         saleSuccess: 'Sale completed. Total: {{total}}',

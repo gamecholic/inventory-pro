@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/bun-sqlite/migrator'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { drizzle } from 'drizzle-orm/bun-sqlite'
 import * as schema from './schema'
 import type { AppDb, DbHandles } from './client'
-import { completeSale } from './sales'
+import { completeSale, getSale, updateSaleDate } from './sales'
 
 let db: AppDb
 let sqlite: Database
@@ -144,6 +145,97 @@ describe('checkout payment math', () => {
     expect(receipt.discount).toBe(4)
     expect(receipt.total).toBe(36)
     expect(receipt.changeAmount).toBe(0)
+  })
+})
+
+describe('backdated and edited sale dates', () => {
+  it('records a backdated POS sale with matching createdAt and receiptNo', () => {
+    const id = makeProduct(10, 20)
+    const past = new Date(2026, 1, 10, 14, 30, 0)
+    const receipt = completeSale(
+      {
+        lines: [{ productId: id, qty: 1 }],
+        discount: { type: 'fixed', value: 0 },
+        paymentMethod: 'cash',
+        cashAmount: 20,
+        cardAmount: null,
+        saleDate: past.toISOString()
+      },
+      handles
+    )
+    expect(receipt.createdAt).toBe(past.toISOString())
+    expect(receipt.receiptNo).toBe('INV-20260210-143000')
+  })
+
+  it('rejects a future saleDate at checkout', () => {
+    const id = makeProduct(10, 20)
+    const future = new Date(Date.now() + 3600_000)
+    expect(() =>
+      completeSale(
+        {
+          lines: [{ productId: id, qty: 1 }],
+          discount: { type: 'fixed', value: 0 },
+          paymentMethod: 'cash',
+          cashAmount: 20,
+          cardAmount: null,
+          saleDate: future.toISOString()
+        },
+        handles
+      )
+    ).toThrow('Sale date cannot be in the future')
+  })
+
+  it('updates an active sale date while preserving its receiptNo', () => {
+    const id = makeProduct(10, 20)
+    const receipt = completeSale(
+      {
+        lines: [{ productId: id, qty: 1 }],
+        discount: { type: 'fixed', value: 0 },
+        paymentMethod: 'cash',
+        cashAmount: 20,
+        cardAmount: null
+      },
+      handles
+    )
+    const saleRow = db
+      .select({ id: schema.sales.id })
+      .from(schema.sales)
+      .all()
+      .find((_, idx, arr) => idx === arr.length - 1)!
+    const yesterday = new Date(Date.now() - 86_400_000)
+    const updated = updateSaleDate({ id: saleRow.id, createdAt: yesterday.toISOString() }, handles)
+    expect(updated.createdAt).toBe(yesterday.toISOString())
+    expect(updated.receiptNo).toBe(receipt.receiptNo)
+    expect(getSale(saleRow.id, db).createdAt).toBe(yesterday.toISOString())
+  })
+
+  it('rejects future dates and canceled sales when updating sale date', () => {
+    const id = makeProduct(10, 20)
+    completeSale(
+      {
+        lines: [{ productId: id, qty: 1 }],
+        discount: { type: 'fixed', value: 0 },
+        paymentMethod: 'cash',
+        cashAmount: 20,
+        cardAmount: null
+      },
+      handles
+    )
+    const saleRow = db
+      .select({ id: schema.sales.id })
+      .from(schema.sales)
+      .all()
+      .find((_, idx, arr) => idx === arr.length - 1)!
+
+    const future = new Date(Date.now() + 3600_000)
+    expect(() => updateSaleDate({ id: saleRow.id, createdAt: future.toISOString() }, handles)).toThrow(
+      'Sale date cannot be in the future'
+    )
+
+    db.update(schema.sales).set({ status: 'canceled', canceledAt: now() }).where(eq(schema.sales.id, saleRow.id)).run()
+    expect(() =>
+      updateSaleDate({ id: saleRow.id, createdAt: new Date(Date.now() - 86_400_000).toISOString() }, handles)
+    ).toThrow('Cannot change the date of a canceled sale')
   })
 })
 

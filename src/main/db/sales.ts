@@ -1,6 +1,6 @@
 import { and, count, desc, eq, gte, lte, sql } from 'drizzle-orm'
 import { cartSubtotal, checkoutInput, computeChange, computeDiscount, receiptNo, type CheckoutInput, type LowStockAlert, type Receipt } from '../../shared/sale'
-import { SALE_PAGE_SIZE, saleId, saleListFilter, type SaleDetail, type SaleList } from '../../shared/sales'
+import { SALE_PAGE_SIZE, saleId, saleListFilter, updateSaleDateInput, type SaleDetail, type SaleList, type UpdateSaleDateInput } from '../../shared/sales'
 import { round2 } from '../../shared/money'
 import { stockStatus } from '../../shared/products'
 import { toISO } from '../../shared/dates'
@@ -9,17 +9,31 @@ import { products, saleItems, sales } from './schema'
 import { readSettings } from './settingsStore'
 import { logAdjustment } from './movements'
 
+const FUTURE_TOLERANCE_MS = 60_000
+
+/** Validate an optional/required sale timestamp; reject invalid or future dates (60s skew grace). */
+function resolveSaleDate(iso: string | undefined, now: Date): Date {
+  if (iso === undefined) return now
+  const d = new Date(iso)
+  if (!Number.isFinite(d.getTime())) throw new Error('Invalid sale date')
+  if (d.getTime() > now.getTime() + FUTURE_TOLERANCE_MS) throw new Error('Sale date cannot be in the future')
+  return d
+}
+
 /**
  * Validate stock, compute totals with shared discount rules, then insert the
  * sale + items and decrement stock in ONE transaction (features §3.5–§3.10).
  * Shortfall-as-discount and split math are resolved by the UI before calling.
+ * Optional `saleDate` backdates a forgotten/late sale and its receipt number.
  */
 export function completeSale(input: CheckoutInput, handles: DbHandles = defaultHandles()): Receipt {
   const parsed = checkoutInput.parse(input)
   const { db, sqlite } = handles
 
   const now = new Date()
-  const createdAt = toISO(now)
+  const nowIso = toISO(now)
+  const saleAt = resolveSaleDate(parsed.saleDate, now)
+  const createdAt = toISO(saleAt)
   let items: Array<{ product: typeof products.$inferSelect; qty: number }> = []
   let subtotal = 0
   let discount = 0
@@ -64,7 +78,7 @@ export function completeSale(input: CheckoutInput, handles: DbHandles = defaultH
     const notifyLow = readSettings(db).general.lowStockNotifications
     let seq = 0
     for (;;) {
-      const candidate = receiptNo(now, seq)
+      const candidate = receiptNo(saleAt, seq)
       const exists = db.select({ id: sales.id }).from(sales).where(eq(sales.receiptNo, candidate)).get()
       if (!exists) {
         savedReceiptNo = candidate
@@ -105,7 +119,7 @@ export function completeSale(input: CheckoutInput, handles: DbHandles = defaultH
         .run()
       const newQty = product.stockQty - qty
       db.update(products)
-        .set({ stockQty: newQty, updatedAt: createdAt })
+        .set({ stockQty: newQty, updatedAt: nowIso })
         .where(eq(products.id, product.id))
         .run()
       logAdjustment(handles, {
@@ -250,4 +264,21 @@ export function cancelSale(id: number, handles: DbHandles = defaultHandles()): S
     db.update(sales).set({ status: 'canceled', canceledAt: now }).where(eq(sales.id, saleIdParsed)).run()
   })()
   return getSale(saleIdParsed, db)
+}
+
+/**
+ * Update the recorded date/time of an active sale (features §6.7).
+ * Preserves the original receipt number and rejects future dates or canceled sales.
+ */
+export function updateSaleDate(input: UpdateSaleDateInput, handles: DbHandles = defaultHandles()): SaleDetail {
+  const parsed = updateSaleDateInput.parse(input)
+  const { db } = handles
+  const sale = db.select().from(sales).where(eq(sales.id, parsed.id)).get()
+  if (!sale) throw new Error('Sale not found')
+  if (sale.status === 'canceled') throw new Error('Cannot change the date of a canceled sale')
+
+  const saleAt = resolveSaleDate(parsed.createdAt, new Date())
+  const createdAt = toISO(saleAt)
+  db.update(sales).set({ createdAt }).where(eq(sales.id, parsed.id)).run()
+  return getSale(parsed.id, db)
 }

@@ -35,6 +35,60 @@ export function formatTime(iso: string): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
+/** Local Date → `YYYY-MM-DD` for HTML `<input type="date">`. */
+export function toLocalDateInput(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+/** Local Date → `HH:mm` for HTML `<input type="time">`. */
+export function toLocalTimeInput(d: Date): string {
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+/**
+ * Combine `YYYY-MM-DD` + `HH:mm` (local time) into a Date.
+ * Returns null if empty, malformed, or calendar-invalid (e.g. Feb 30).
+ */
+export function combineLocalDateTime(dateStr: string, timeStr: string): Date | null {
+  const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim())
+  const tm = /^(\d{2}):(\d{2})$/.exec(timeStr.trim())
+  if (!dm || !tm) return null
+  const year = Number(dm[1])
+  const month = Number(dm[2])
+  const day = Number(dm[3])
+  const hours = Number(tm[1])
+  const minutes = Number(tm[2])
+  if (hours > 23 || minutes > 59) return null
+  const d = new Date(year, month - 1, day, hours, minutes, 0, 0)
+  if (
+    d.getFullYear() !== year ||
+    d.getMonth() !== month - 1 ||
+    d.getDate() !== day ||
+    d.getHours() !== hours ||
+    d.getMinutes() !== minutes
+  ) {
+    return null
+  }
+  return d
+}
+
+/** True when `date` is strictly later than `now` (used to block future sale dates). */
+export function isFutureDate(date: Date, now: Date = new Date()): boolean {
+  return date.getTime() > now.getTime()
+}
+
+/** Parse local `YYYY-MM-DD` + `HH:mm` for late/backdated sales; rejects invalid or future timestamps. */
+export function parsePastDateTime(
+  dateStr: string,
+  timeStr: string,
+  now: Date = new Date()
+): { date: Date; error: null } | { date: null; error: 'invalid' | 'future' } {
+  const date = combineLocalDateTime(dateStr, timeStr)
+  if (!date) return { date: null, error: 'invalid' }
+  if (isFutureDate(date, now)) return { date: null, error: 'future' }
+  return { date, error: null }
+}
+
 /** Draft {from,to} Dates → applied ISO day bounds (§6.2, §7.4, §8). */
 export function dayBounds(range: { from: Date; to: Date }): { from: string; to: string } {
   return { from: toISO(startOfDay(range.from)), to: toISO(endOfDay(range.to)) }

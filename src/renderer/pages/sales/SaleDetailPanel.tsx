@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Ban, Printer, Undo2 } from 'lucide-react'
+import { Ban, CalendarClock, Printer, Undo2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -29,12 +29,13 @@ import {
   TableRow
 } from '@/components/ui/table'
 import { formatMoney } from '@shared/money'
-import { formatISO } from '@shared/dates'
+import { formatDateTime, formatISO, parsePastDateTime, toISO, toLocalDateInput, toLocalTimeInput } from '@shared/dates'
 import { unitShort } from '@shared/units'
 import type { SaleDetail } from '@shared/sales'
 import type { Receipt } from '@shared/sale'
+import { SaleDateFields } from '@/components/sale-date-fields'
 import { ReceiptDialog } from '@/pages/pos/ReceiptDialog'
-import { useCancelSale, useSale } from '@/hooks/useSales'
+import { useCancelSale, useSale, useUpdateSaleDate } from '@/hooks/useSales'
 import { useSettings } from '@/hooks/useSettings'
 
 function toReceipt(detail: SaleDetail): Receipt {
@@ -71,19 +72,36 @@ export function SaleDetailPanel({
   const { data: settings } = useSettings()
   const { data: detail } = useSale(saleId)
   const cancel = useCancelSale()
+  const updateDate = useUpdateSaleDate()
   const [confirmCancel, setConfirmCancel] = useState(false)
   const [print, setPrint] = useState(false)
+  const [editingForId, setEditingForId] = useState<number | null>(null)
+  const [dateStr, setDateStr] = useState('')
+  const [timeStr, setTimeStr] = useState('')
   const currency = settings?.general.currency ?? 'USD'
   const dateFormat = settings?.general.dateFormat ?? 'MM/DD/YYYY'
   const business = settings?.business
   const canceled = detail?.status === 'canceled'
+  const editingDate = detail !== undefined && editingForId === detail.id
+  const parsedEditDate = editingDate ? parsePastDateTime(dateStr, timeStr) : null
+
+  const startEditDate = (): void => {
+    if (!detail) return
+    const d = new Date(detail.createdAt)
+    setDateStr(toLocalDateInput(d))
+    setTimeStr(toLocalTimeInput(d))
+    setEditingForId(detail.id)
+  }
 
   return (
     <>
       <Sheet
         open={saleId !== null}
         onOpenChange={(o) => {
-          if (!o) onClose()
+          if (!o) {
+            setEditingForId(null)
+            onClose()
+          }
         }}
       >
         <SheetContent className="m-4 h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-[calc(100%-2rem)] rounded-2xl sm:max-w-md">
@@ -111,8 +129,48 @@ export function SaleDetailPanel({
                   </p>
                 )}
                 <p className="mt-2 font-mono text-xs text-muted-foreground">{detail.receiptNo}</p>
-                <p className="text-xs text-muted-foreground">{formatISO(detail.createdAt, dateFormat)}</p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs text-muted-foreground">{formatDateTime(detail.createdAt, dateFormat)}</p>
+                  {!canceled && !editingDate && (
+                    <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={startEditDate}>
+                      <CalendarClock className="size-3.5" />
+                      {t('sales.editDate')}
+                    </Button>
+                  )}
+                </div>
               </div>
+              {editingDate && !canceled && (
+                <div className="flex flex-col gap-2.5 rounded-lg border border-border bg-muted/40 p-3">
+                  <SaleDateFields
+                    idPrefix="edit-sale"
+                    dateStr={dateStr}
+                    timeStr={timeStr}
+                    onDateChange={setDateStr}
+                    onTimeChange={setTimeStr}
+                    error={parsedEditDate?.error ?? null}
+                  />
+                  <div className="flex justify-end gap-2">
+                    <Button type="button" variant="outline" size="sm" onClick={() => setEditingForId(null)}>
+                      {t('pos.cancel')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={parsedEditDate?.error !== null || updateDate.isPending}
+                      onClick={() => {
+                        if (parsedEditDate?.date) {
+                          updateDate.mutate(
+                            { id: detail.id, createdAt: toISO(parsedEditDate.date) },
+                            { onSuccess: () => setEditingForId(null) }
+                          )
+                        }
+                      }}
+                    >
+                      {t('sales.saveDate')}
+                    </Button>
+                  </div>
+                </div>
+              )}
               <Table>
                 <TableHeader>
                   <TableRow>

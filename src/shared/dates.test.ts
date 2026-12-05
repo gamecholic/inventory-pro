@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { dayBounds, formatDateTime, formatISO, formatTime, fromISO, presetRange, toISO, type StoreDateFormat } from './dates'
+import {
+  combineLocalDateTime,
+  dayBounds,
+  formatDateTime,
+  formatISO,
+  formatTime,
+  fromISO,
+  isFutureDate,
+  parsePastDateTime,
+  presetRange,
+  toISO,
+  toLocalDateInput,
+  toLocalTimeInput,
+  type StoreDateFormat
+} from './dates'
 
 describe('dates', () => {
   it('round-trips through ISO without loss', () => {
@@ -37,6 +51,22 @@ describe('dates', () => {
     expect([from.getHours(), from.getMinutes(), from.getSeconds()]).toEqual([0, 0, 0])
     expect([to.getHours(), to.getMinutes()]).toEqual([23, 59])
     expect(from.getTime()).toBeLessThan(to.getTime())
+  })
+
+  it('formats local date/time inputs and parses past date-times', () => {
+    const now = new Date(2026, 8, 5, 15, 30, 0)
+    expect(toLocalDateInput(now)).toBe('2026-09-05')
+    expect(toLocalTimeInput(now)).toBe('15:30')
+
+    const valid = parsePastDateTime('2026-09-04', '14:15', now)
+    expect(valid.error).toBeNull()
+    expect(valid.date).toEqual(new Date(2026, 8, 4, 14, 15, 0))
+
+    expect(parsePastDateTime('2026-09-05', '15:31', now)).toEqual({ date: null, error: 'future' })
+    expect(parsePastDateTime('2026-02-30', '10:00', now)).toEqual({ date: null, error: 'invalid' })
+    expect(combineLocalDateTime('', '10:00')).toBeNull()
+    expect(isFutureDate(new Date(2026, 8, 5, 15, 31, 0), now)).toBe(true)
+    expect(isFutureDate(new Date(2026, 8, 5, 15, 30, 0), now)).toBe(false)
   })
 })
 

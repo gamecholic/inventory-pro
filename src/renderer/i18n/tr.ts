@@ -325,7 +325,16 @@ export const tr = {
         cancelSaleTitle: 'Bu satış iptal edilsin mi?',
         cancelSaleDesc: 'İptal, {{receipt}} ({{date}}) satışındaki tüm ürünleri stoğa iade eder. Geri alınamaz.',
         canceledMsg: 'Satış iptal edildi.',
-        cancelFailed: 'İptal başarısız.'
+        cancelFailed: 'İptal başarısız.',
+        editDate: 'Tarihi Düzenle',
+        saveDate: 'Tarihi Kaydet',
+        dateLabel: 'Tarih',
+        timeLabel: 'Saat',
+        yesterday: 'Dün',
+        invalidDateError: 'Geçerli bir tarih ve saat girin.',
+        futureDateError: 'Satış tarihi gelecekte olamaz.',
+        dateUpdated: 'Satış tarihi güncellendi.',
+        dateUpdateFailed: 'Satış tarihi güncellenemedi.'
       },
       pos: {
         title: 'Satış Noktası',
@@ -378,6 +387,10 @@ export const tr = {
         totalPayment: 'Toplam Ödeme',
         cancel: 'Vazgeç',
         completeSale: 'Satışı Tamamla',
+        saleDate: 'Satış Tarihi',
+        saleDateNow: 'Şimdi',
+        changeSaleDate: 'Değiştir',
+        resetSaleDate: 'Şimdiye sıfırla',
         processing: 'İşleniyor...',
         addItemsFirst: 'Önce ürün ekleyin.',
         saleSuccess: 'Satış tamamlandı. Toplam: {{total}}',

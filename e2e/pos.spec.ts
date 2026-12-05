@@ -46,6 +46,26 @@ test('cash sale: search → add → pay exact → receipt → stock decremented'
   await expect(page.getByText('8 pcs')).toBeVisible()
 })
 
+test('backdated cash sale: custom yesterday date updates receipt number and date', async ({ page }: { page: Page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.getByRole('link', { name: 'Point of Sale' }).click()
+  await page.getByRole('button', { name: /E2E Cola/ }).click()
+
+  await page.getByRole('button', { name: 'Cash Payment' }).click()
+  await page.getByRole('button', { name: 'Change' }).click()
+  await page.getByRole('button', { name: 'Yesterday' }).click()
+
+  const yesterday = new Date(Date.now() - 86_400_000)
+  const p = (n: number) => String(n).padStart(2, '0')
+  const ymd = `${yesterday.getFullYear()}${p(yesterday.getMonth() + 1)}${p(yesterday.getDate())}`
+  const expectedDate = `${p(yesterday.getMonth() + 1)}/${p(yesterday.getDate())}/${yesterday.getFullYear()}`
+
+  await page.getByRole('button', { name: 'Complete Sale' }).click()
+  await expect(page.getByText(new RegExp(`INV-${ymd}-\\d{6}`)).first()).toBeVisible()
+  await expect(page.getByText(expectedDate).first()).toBeVisible()
+  await page.getByRole('button', { name: 'Close' }).first().click()
+})
+
 test('narrow window: cart stacks below the product grid instead of overlapping it', async ({ page }: { page: Page }) => {
   await page.setViewportSize({ width: 800, height: 800 })
   await page.getByRole('link', { name: 'Point of Sale' }).click()

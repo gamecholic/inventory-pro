@@ -57,6 +57,7 @@ export const channels = [
   'sales:list',
   'sales:get',
   'sales:cancel',
+  'sales:update-date',
   'expenses:list',
   'expenses:create',
   'expenses:update',

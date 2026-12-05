@@ -160,7 +160,9 @@ export function createApi(invoke: Invoke) {
       complete: (input: CheckoutInput): Promise<Receipt> => invoke<Receipt>('sales:complete', input),
       list: (filter: SaleListFilter): Promise<SaleList> => invoke<SaleList>('sales:list', filter),
       get: (id: number): Promise<SaleDetail> => invoke<SaleDetail>('sales:get', { id }),
-      cancel: (id: number): Promise<SaleDetail> => invoke<SaleDetail>('sales:cancel', { id })
+      cancel: (id: number): Promise<SaleDetail> => invoke<SaleDetail>('sales:cancel', { id }),
+      updateDate: (id: number, createdAt: string): Promise<SaleDetail> =>
+        invoke<SaleDetail>('sales:update-date', { id, createdAt })
     },
     analytics: {
       financial: (range: RangeInput): Promise<FinancialMetrics> =>

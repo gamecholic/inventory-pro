@@ -143,6 +143,46 @@ describe('catalog → sale flow', () => {
     })
     expect(search.body.find((row) => row.id === productId)?.stockQty).toBe(8)
   })
+
+  it('supports backdated sales:complete and sales:update-date over the API', async () => {
+    const past = new Date(Date.now() - 2 * 86_400_000)
+    const p = (n: number) => String(n).padStart(2, '0')
+    const expectedPrefix = `INV-${past.getFullYear()}${p(past.getMonth() + 1)}${p(past.getDate())}-`
+
+    const receipt = await post<{ receiptNo: string; createdAt: string }>('sales:complete', {
+      lines: [{ productId, qty: 1 }],
+      discount: { type: 'fixed', value: 0 },
+      paymentMethod: 'cash',
+      cashAmount: 25,
+      cardAmount: null,
+      saleDate: past.toISOString()
+    })
+    expect(receipt.status).toBe(200)
+    expect(receipt.body.createdAt).toBe(past.toISOString())
+    expect(receipt.body.receiptNo.startsWith(expectedPrefix)).toBe(true)
+
+    const list = await post<{ items: Array<{ id: number; receiptNo: string }> }>('sales:list', {
+      from: new Date(past.getTime() - 60_000).toISOString(),
+      to: new Date().toISOString(),
+      payment: 'all',
+      search: receipt.body.receiptNo,
+      page: 1
+    })
+    expect(list.status).toBe(200)
+    const saleId = list.body.items[0]!.id
+
+    const earlier = new Date(Date.now() - 5 * 86_400_000)
+    const updated = await post<{ id: number; receiptNo: string; createdAt: string }>('sales:update-date', {
+      id: saleId,
+      createdAt: earlier.toISOString()
+    })
+    expect(updated.status).toBe(200)
+    expect(updated.body.createdAt).toBe(earlier.toISOString())
+    expect(updated.body.receiptNo).toBe(receipt.body.receiptNo)
+
+    const badPayload = await post('sales:update-date', { id: saleId, createdAt: 'not-a-date' })
+    expect(badPayload.status).toBe(400)
+  })
 })
 
 describe('headless test hooks', () => {

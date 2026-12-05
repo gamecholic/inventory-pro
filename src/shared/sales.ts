@@ -15,6 +15,12 @@ export type SaleListFilter = z.infer<typeof saleListFilter>
 
 export const saleId = z.object({ id: z.number().int().positive() })
 
+export const updateSaleDateInput = z.object({
+  id: z.number().int().positive(),
+  createdAt: isoDateTime
+})
+export type UpdateSaleDateInput = z.infer<typeof updateSaleDateInput>
+
 export interface SaleRow {
   id: number
   receiptNo: string

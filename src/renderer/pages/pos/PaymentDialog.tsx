@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { CalendarClock, RotateCcw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import {
@@ -22,7 +23,9 @@ import {
 } from '@/components/ui/alert-dialog'
 import { cartSubtotal, computeChange, computeDiscount, computeShortfall, type PaymentMethod } from '@shared/sale'
 import { formatMoney, round2 } from '@shared/money'
+import { parsePastDateTime, toISO, toLocalDateInput, toLocalTimeInput } from '@shared/dates'
 import type { Receipt } from '@shared/sale'
+import { SaleDateFields } from '@/components/sale-date-fields'
 import { useCartStore } from '@/stores/cart'
 import { useSettings } from '@/hooks/useSettings'
 import { useCompleteSale } from '@/hooks/usePos'
@@ -61,6 +64,19 @@ export function PaymentDialog({
   const [cashStr, setCashStr] = useState(method === 'cash' ? total.toFixed(2) : '')
   const [cardStr, setCardStr] = useState(method === 'split' ? total.toFixed(2) : '')
   const [shortfallOpen, setShortfallOpen] = useState(false)
+  const [customDateOpen, setCustomDateOpen] = useState(false)
+  const [dateStr, setDateStr] = useState(() => toLocalDateInput(new Date()))
+  const [timeStr, setTimeStr] = useState(() => toLocalTimeInput(new Date()))
+
+  const parsedSaleDate = customDateOpen ? parsePastDateTime(dateStr, timeStr) : null
+  const dateBlocked = customDateOpen && parsedSaleDate?.error !== null
+
+  const openCustomDate = (): void => {
+    const now = new Date()
+    setDateStr(toLocalDateInput(now))
+    setTimeStr(toLocalTimeInput(now))
+    setCustomDateOpen(true)
+  }
 
   const title = method === 'cash' ? t('pos.payCashTitle') : method === 'card' ? t('pos.payCardTitle') : t('pos.paySplitTitle')
 
@@ -76,7 +92,8 @@ export function PaymentDialog({
       discount: { type: override?.discountValue !== undefined ? 'fixed' : discountType, value: override?.discountValue ?? discountValue },
       paymentMethod: method,
       cashAmount: override?.cash !== undefined ? override.cash : method === 'card' ? null : (num(cashStr) ?? 0),
-      cardAmount: override?.card !== undefined ? override.card : method === 'cash' ? null : (num(cardStr) ?? 0)
+      cardAmount: override?.card !== undefined ? override.card : method === 'cash' ? null : (num(cardStr) ?? 0),
+      saleDate: customDateOpen && parsedSaleDate?.date ? toISO(parsedSaleDate.date) : undefined
     })
   }
 
@@ -205,6 +222,46 @@ export function PaymentDialog({
                   )}
                 </>
               )}
+
+              {!customDateOpen ? (
+                <div className="flex items-center justify-between rounded-md border border-border px-3 py-2 text-sm">
+                  <span className="flex items-center gap-2 text-muted-foreground">
+                    <CalendarClock className="size-4" />
+                    <span>{t('pos.saleDate')}:</span>
+                    <span className="font-medium text-foreground">{t('pos.saleDateNow')}</span>
+                  </span>
+                  <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={openCustomDate}>
+                    {t('pos.changeSaleDate')}
+                  </Button>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2 rounded-md border border-border bg-muted/40 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-xs font-medium">
+                      <CalendarClock className="size-3.5 text-muted-foreground" />
+                      {t('pos.saleDate')}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2 text-xs"
+                      onClick={() => setCustomDateOpen(false)}
+                    >
+                      <RotateCcw className="size-3.5" />
+                      {t('pos.resetSaleDate')}
+                    </Button>
+                  </div>
+                  <SaleDateFields
+                    idPrefix="pos-sale"
+                    dateStr={dateStr}
+                    timeStr={timeStr}
+                    onDateChange={setDateStr}
+                    onTimeChange={setTimeStr}
+                    error={parsedSaleDate?.error ?? null}
+                  />
+                </div>
+              )}
             </div>
           )}
           <DialogFooter>
@@ -212,7 +269,10 @@ export function PaymentDialog({
               {t('pos.cancel')}
             </Button>
             <Button
-              disabled={method === 'cash' ? cashBlocked : method === 'split' ? splitBlocked : complete.isPending}
+              disabled={
+                dateBlocked ||
+                (method === 'cash' ? cashBlocked : method === 'split' ? splitBlocked : complete.isPending)
+              }
               onClick={() => {
                 if (method === 'cash') confirmCash()
                 else checkout()

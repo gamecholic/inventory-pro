@@ -11,6 +11,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startServer, type RunningServer } from '../../server/index'
+import { handlers } from '../../server/electron'
+import { channels } from '../shared/api'
 import { closeDb } from '../main/db/client'
 import { showNativeDialog } from '../../server/dialogs'
 
@@ -65,6 +67,15 @@ afterAll(() => {
   else process.env.INVENTORY_TEST_DIALOG_RESPONSE = previousDialogResponse
 })
 
+describe('channel registry', () => {
+  it('wires every shared channel to a handler', () => {
+    expect(channels.filter((channel) => !handlers.has(channel))).toEqual([])
+    // app:stop is internal (CLI/updater shutdown), deliberately not renderer-facing.
+    const extra = [...handlers.keys()].filter((channel) => !(channels as readonly string[]).includes(channel))
+    expect(extra).toEqual(['app:stop'])
+  })
+})
+
 describe('HTTP transport', () => {
   it('answers health and trivial channels', async () => {
     const health = await fetch(`${baseUrl}/api/health`)
@@ -116,13 +127,18 @@ describe('catalog → sale flow', () => {
     expect(product.body.stockQty).toBe(10)
   })
 
-  it('searches with Turkish-normalized text', async () => {
+  it('searches with Turkish-normalized text on both search paths', async () => {
     const result = await post<Array<{ id: number; name: string }>>('products:search', {
       query: 'URUN',
       limit: 10
     })
     expect(result.status).toBe(200)
     expect(result.body.some((row) => row.id === productId)).toBe(true)
+
+    // The list filter has its own in-memory normalizeTR path (features §4.3).
+    const listed = await post<{ items: Array<{ id: number }> }>('products:list', { search: 'URUN' })
+    expect(listed.status).toBe(200)
+    expect(listed.body.items.some((row) => row.id === productId)).toBe(true)
   })
 
   it('completes a sale in one transaction and decrements stock', async () => {

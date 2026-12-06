@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 /** ISO8601 UTC datetime on the wire — never local formats, never epoch-ms. */
-export const isoDateTime = z.string().datetime({ offset: true })
+export const isoDateTime = z.string().datetime()
 
 /** Shared range filter for dashboard charts, sales history, expenses, reports. */
 export const dateRangeFilter = z.object({

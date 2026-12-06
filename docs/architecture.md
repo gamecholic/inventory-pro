@@ -12,28 +12,31 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
   Network access (LAN) enabled it binds `0.0.0.0` on the same port instead of
   loopback (features §1.11). Inno Setup builds the per-user installer
   (`scripts/build-installer.ts`, `packaging/inventory-pro.iss`) into
-  `%LOCALAPPDATA%\Programs\Inventory Pro`. Electron is fully removed from the
-  tree; Linux is not currently shipped.
+  `%LOCALAPPDATA%\Programs\Inventory Pro`. The Electron runtime dependency is
+  gone; the `server/electron.ts` compatibility shim remains for `src/main/*`.
+  Linux is not currently shipped.
 - [DECIDED] Updates: installer-based (`server/updater.ts`). The app polls the
   latest GitHub Release on launch, downloads the `Setup*.exe` asset and verifies
   its SHA-256 from the release's `checksums.txt` before executing it (a release
   without a checksum entry is refused). The installer runs silently and
   relaunches the app from its `[Run]` entry gated on `INVENTORY_RELAUNCH`; the
-  successor keeps the old port and opens no second tab. The previous exe is
+  successor reclaims the old port when it can (20 s wait) and opens no second
+  tab; otherwise it takes a new port and opens one. The previous exe is
   kept as `<exe>.old` for rollback until the next launch deletes it. Releases
-  are cut by `.github/workflows/release.yml` (version bump, typecheck,
-  `test:bun`, installer, checksums, tag + Release assets). Download progress is
+  are cut by `.github/workflows/release.yml` (verify:fast, version bump,
+  installer, checksums, tag + Release assets). Download progress is
   polled from the server; `scripts/mock-updater-server.mjs` +
   `INVENTORY_UPDATE_API_URL` provide a local update endpoint for testing.
 - [DECIDED] Frontend: Vite + React + TypeScript + React Router (8 routes, lazy
-  loaded with a skeleton fallback) + Zustand (ephemeral: cart, selection,
-  filters, restart/updater UI) + TanStack Query over HTTP (query keys per
+  loaded with a skeleton fallback) + Zustand (ephemeral: cart,
+  restart/updater UI) + TanStack Query over HTTP (query keys per
   page/filter, invalidate on mutations). The renderer calls `window.api.*`,
   installed by `renderer/lib/http-api.ts`, which POSTs `/api/<channel>`. i18n
   en/tr; theme by next-themes (class on `<html>`, choice in Settings > General).
 - [DECIDED] DB: SQLite file per shop via `bun:sqlite`, Drizzle ORM + migrations
-  run at boot. WAL, `synchronous=NORMAL`, 8 MB page cache, 64 MB mmap,
-  `temp_store=MEMORY`, `busy_timeout=5000`. Sale completion = one transaction
+  run at boot. WAL, `synchronous=NORMAL`, 8000 KiB page cache, 64 MB mmap,
+  `temp_store=MEMORY`, `busy_timeout=5000`, `foreign_keys=ON`, 64 MB journal
+  size limit. Sale completion = one transaction
   (insert sale + lines, decrement stock). Cost-averaging (§5.3) and all
   analytics are computed server-side. Migration `0008` adds the reporting
   indexes (expenses date, products archived_at, sale_items product,
@@ -85,18 +88,18 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
 ```
 server/{boot,index,electron,updater,dialogs}.ts   Bun process: boot/serve/update,
                                                   native dialogs, electron shim
-main/{autostart,scheduledBackup}.ts               Run-key sync, hourly Excel timer
-main/db/{client,schema,settingsStore,analytics,movements,backup,backupStatus,
+src/main/{autostart,scheduledBackup}.ts           Run-key sync, hourly Excel timer
+src/main/db/{client,schema,settingsStore,analytics,movements,backup,backupStatus,
          excel,legacyExcel,categories,suppliers,products,stock,sales,expenses}.ts
-main/ipc/{settings,backup,catalog,sales,expenses,analytics}.ts
+src/main/ipc/{settings,backup,catalog,sales,expenses,analytics}.ts
                                                   register*Ipc() -> POST /api/<channel>
-renderer/{main.tsx,App.tsx}                       React mount, shell, providers
-renderer/lib/{http-api,restart,pwa}.ts            window.api over fetch, restart watch, SW registration
-renderer/{pages,hooks,stores,components,i18n}     UI (8 pages, 5 settings tabs)
-renderer/public/{manifest.webmanifest,icons/}     PWA manifest + install icons
-renderer/pwa/sw.js                                service-worker template -> web/sw.js
-shared/{api,api-surface,settings,products,sale,stock,normalizeTR,money,dates,
-        units,analytics,backup,updater}.ts (+ *.test.ts)
+src/renderer/{main.tsx,App.tsx}                    React mount, shell, providers
+src/renderer/lib/{http-api,restart,pwa,utils}.ts   window.api over fetch, restart watch, SW
+src/renderer/{pages,hooks,stores,components,i18n}  UI (8 pages, 5 settings tabs)
+src/renderer/public/{manifest.webmanifest,icons/}  PWA manifest + install icons
+src/renderer/pwa/sw.js                            service-worker template -> web/sw.js
+src/shared/{api,api-surface,settings,products,sale,sales,stock,normalizeTR,
+        money,dates,units,analytics,expenses,backup,updater}.ts (+ *.test.ts)
 scripts/{build-app,build-installer,mock-updater-server.mjs,enable-lan.*,
          server-control.bat,server-restart.bat}
 packaging/{inventory-pro.iss,icon.ico}
@@ -107,15 +110,17 @@ Runtime files: the install folder holds `Inventory Pro.exe`, `web/`
 The database, backups and `launcher.log` live in `%APPDATA%\Inventory Pro`
 (overridable with `INVENTORY_DATA_DIR`). A custom database folder is remembered
 in `db-location.json` beside the exe (repo root when running from source); the
-pointer is only read at boot.
+pointer is read on each database-dir call and applied at boot.
 
 ## 3. Separation (enforced)
 
 - Single Bun build: `scripts/build-app.ts` compiles `server/boot.ts` → exe and
   copies `out/web/`, `drizzle/` and the helper scripts beside it. ESLint
   `no-restricted-imports` blocks renderer → `main/*`.
-- Renderer never imports `main/*`, `fs`, DB or ExcelJS. All data goes through
-  `window.api.*` (typed by `shared/api-surface.ts`), never `fetch` directly.
+- Renderer never imports `main/*`, `fs`, DB or ExcelJS (ESLint). Shop data goes
+  through `window.api.*` (typed by `shared/api-surface.ts`); direct network calls
+  are limited to the transport/health/backup-event plumbing (`lib/http-api.ts`,
+  `lib/restart.ts`, the LAN-info fetch and the `App.tsx` SSE watch).
 - Contracts first: channel names + Zod input schemas in `shared/api.ts`, typed
   surface in `shared/api-surface.ts`, then the handler in
   `main/ipc/<domain>.ts` (registered via the `server/electron.ts` shim in
@@ -184,8 +189,8 @@ the address. It is documented to the user and must stay opt-in.
   forbids shown history; the log has no UI except this chart.
 - Expense category manager dialog (§7.1 names only Add buttons; edit/delete
   needs a list).
-- Sales/expenses default filter window is Last 1 Month, not
-  last-30-days/current-month (§6.2, §7.4).
+- Sales/expenses default filter window is the Last 1 Month preset
+  (`presetRange` = trailing 30 days), not the current calendar month (§6.2, §7.4).
 - Tax rows omitted everywhere: no tax source exists, so `> 0` never fires
   (§6.3, §6.4).
 - Sidebar quick backup and sync badge (features §1.9): writes to the same
@@ -205,8 +210,8 @@ the address. It is documented to the user and must stay opt-in.
 - `Start with Windows` (features §9.1) replaces the old Electron
   `startMaximized` flag: per-user `HKCU\...\Run` value pointing at the installed
   exe, reconciled at every launch by `src/main/autostart.ts`.
-- About tab (features §9.5) with version + manual update check, and a
-  `Restart server` card (features §1.10/§9.1). The CLI modes
+- About tab (features §9.5) with version + manual update check; the
+  `Restart server` card lives in Settings > General (features §1.10/§9.1). The CLI modes
   `Inventory Pro.exe --restart | --stop` and the bundled
   `server-control.bat` / `server-restart.bat` provide the same control outside
   the app.
@@ -248,6 +253,7 @@ Environment variables (development/testing; the installed app needs none):
 | `PORT` | `5178` | First HTTP port tried (range is `PORT`…`PORT+10`) |
 | `HOST` | from `networkAccess` | Override the bind address |
 | `VITE_PORT` | `5173` | HMR dev server |
+| `HMR` | unset | `0` disables Vite HMR and serves `out/web` statically |
 | `WEB_ROOT` | `out/web` or `web/` beside the exe | Renderer build to serve |
 | `INVENTORY_DATA_DIR` | `%APPDATA%\Inventory Pro` | DB, backups, logs |
 | `INVENTORY_DRIZZLE_DIR` | `drizzle/` beside the exe | Migrations |

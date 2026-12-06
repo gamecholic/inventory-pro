@@ -10,7 +10,7 @@ export const generalSettings = z.object({
   /** Hourly scheduled Excel backup (one file per day, latest hour). Replaces backup-on-close / auto-backup (§1.8). */
   scheduledBackup: z.boolean(),
   /** Local time of the last successful scheduled backup (ISO8601 UTC), null if never. Set by the server. */
-  scheduledBackupLastAt: z.string().datetime({ offset: true }).nullable(),
+  scheduledBackupLastAt: z.string().datetime().nullable(),
   /** Custom scheduled-backup folder. Empty = app-managed default. Chosen via folder picker (§9.4). */
   backupDir: z.string().max(500),
   /** Allow other devices on the LAN to reach the app (binds to 0.0.0.0). Requires restart. */

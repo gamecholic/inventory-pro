@@ -88,6 +88,7 @@ export function GeneralTab(): React.JSX.Element {
       return
     }
     let cancelled = false
+    // eslint-disable-next-line no-restricted-globals -- host network info, not shop data; no window.api channel exists for it
     fetch('/api/network-info')
       .then((r) => (r.ok ? r.json() : null))
       .then((json: unknown) => {
@@ -414,6 +415,7 @@ export function GeneralTab(): React.JSX.Element {
                 {networkInfo?.url ? (
                   <>
                     <div className="flex items-center gap-4 rounded-md border bg-white p-3 dark:bg-white">
+                      {/* eslint-disable-next-line no-restricted-syntax -- QR contrast must stay black/white to scan */}
                       <QRCode value={networkInfo.url} size={144} fgColor="#000000" bgColor="#FFFFFF" aria-label={t('settings.networkUrl')} />
                       <div className="flex flex-col gap-1">
                         <p className="text-xs font-medium">{t('settings.networkUrlHint')}</p>

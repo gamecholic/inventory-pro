@@ -27,8 +27,8 @@ export function BasketReport({ range }: { range: RangeInput }): React.JSX.Elemen
   const totalSales = data.reduce((s, d) => s + d.sales, 0)
   const totalItems = data.reduce((s, d) => s + d.items, 0)
   const totalRevenue = round2(data.reduce((s, d) => s + d.revenue, 0))
-  const compactTick = (v: number): string =>
-    new Intl.NumberFormat('en-US', { notation: 'compact' }).format(Number(v))
+  // eslint-disable-next-line no-restricted-syntax -- compact axis ticks are counts, not money or dates
+  const compactTick = (v: number): string => new Intl.NumberFormat('en-US', { notation: 'compact' }).format(Number(v))
   const tooltipFormatter = (value: unknown, name: unknown): string => {
     const label = name === 'avgValue' ? config.avgValue.label : config.revenue.label
     return `${String(label ?? name)}: ${formatMoney(Number(value), currency)}`

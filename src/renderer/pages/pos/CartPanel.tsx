@@ -116,7 +116,7 @@ export function CartPanel({ onPay }: { onPay: (method: PaymentMethod) => void })
           <p className="text-sm text-muted-foreground">{t('pos.emptyCart')}</p>
         </div>
       ) : (
-        <div className="native-scroll min-h-0 flex-1 overflow-y-auto">
+        <div data-testid="cart-lines" className="native-scroll min-h-0 flex-1 overflow-y-auto">
           <div className="flex flex-col gap-2 pr-3">
             {items.map((i) => {
               const maxQty = Math.max(1, i.product.stockQty)

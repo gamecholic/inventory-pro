@@ -86,3 +86,67 @@ test('narrow window: cart stacks below the product grid instead of overlapping i
   await pay.scrollIntoViewIfNeeded()
   await expect(pay).toBeInViewport()
 })
+
+test('cart scrolls internally when it has more lines than fit (desktop and mobile)', async ({ page, appUrl }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const category = await api<{ id: number }>(appUrl, 'categories:create', {
+    name: 'E2E Scroll',
+    description: ''
+  })
+  for (let i = 1; i <= 15; i++) {
+    await api(appUrl, 'products:create', {
+      name: `E2E Scroll Item ${String(i).padStart(2, '0')}`,
+      barcode: `3000${i}`,
+      categoryId: category.id,
+      unit: 'pcs',
+      sellingPrice: 5,
+      costPrice: 2,
+      stockQty: 5,
+      minStock: 1,
+      supplierId: null,
+      description: ''
+    })
+  }
+
+  await page.getByRole('link', { name: 'Point of Sale' }).click()
+  for (let i = 1; i <= 15; i++) {
+    await page.getByRole('button', { name: new RegExp(`E2E Scroll Item ${String(i).padStart(2, '0')}`) }).click()
+  }
+
+  const lines = page.getByTestId('cart-lines')
+  await expect(lines).toBeVisible()
+  // The lines list must be a bounded scroller, not clipped by the page.
+  const metrics = await lines.evaluate((el) => ({
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight
+  }))
+  expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight)
+
+  // Totals and payment actions stay pinned inside the viewport while the lines scroll.
+  const pay = page.getByRole('button', { name: 'Cash Payment' })
+  await expect(pay).toBeInViewport()
+  await lines.evaluate((el) => {
+    el.scrollTop = el.scrollHeight
+  })
+  const lastLine = lines.getByText('E2E Scroll Item 15')
+  await expect(lastLine).toBeInViewport()
+
+  // Mobile: the cart lives in a bottom sheet; its line list must scroll there too.
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole('button', { name: /Current Sale/ }).click()
+  const sheet = page.getByRole('dialog')
+  const sheetLines = sheet.getByTestId('cart-lines')
+  await expect(sheetLines).toBeVisible()
+  const mobileMetrics = await sheetLines.evaluate((el) => ({
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight
+  }))
+  expect(mobileMetrics.scrollHeight).toBeGreaterThan(mobileMetrics.clientHeight)
+
+  const mobilePay = sheet.getByRole('button', { name: 'Cash Payment' })
+  await expect(mobilePay).toBeInViewport()
+  await sheetLines.evaluate((el) => {
+    el.scrollTop = el.scrollHeight
+  })
+  await expect(sheetLines.getByText('E2E Scroll Item 15')).toBeInViewport()
+})

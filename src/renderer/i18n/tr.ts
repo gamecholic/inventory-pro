@@ -592,7 +592,7 @@ export const tr = {
         lowStockDesc: 'Eşiğe düşen ürünler için satış sonrası uyarı göster.',
         networkDesc: 'Uygulamayı yerel ağınızdaki diğer cihazlarla paylaşın.',
         networkAccess: 'Ağ erişimi (LAN)',
-        networkAccessDesc: 'Aynı ağdaki diğer cihazların uygulamaya erişmesine izin verir. Kaydetmek sunucuyu yeniden başlatır.',
+        networkAccessDesc: 'Aynı ağdaki diğer cihazların uygulamaya erişmesine izin verir. Değiştirmek hemen uygulanır ve sunucuyu yeniden başlatır.',
         networkUrl: 'Diğer cihazlar için LAN adresi',
         networkUrlHint: 'Aynı ağdaki başka bir cihazda bir tarayıcıda bu adresi açın.',
         networkUrlPending: 'Kaydedildi ama henüz dinlenmiyor — yeniden başlatın.',
@@ -600,7 +600,7 @@ export const tr = {
         networkUrlCopied: 'Adres kopyalandı',
         networkFirewallTitle: 'Diğer cihazlar için LAN paylaşımına izin verilsin mi?',
         networkFirewallDesc:
-          'Bu işlem, Windows’tan yönetici izni isteyip TCP 5178 için bir güvenlik duvarı kuralı ekleyecektir. Ardından ağınızdaki diğer cihazlar LAN adresini açabilecektir.',
+          'Bu işlem, Windows’tan yönetici izni isteyip TCP 5178 için bir güvenlik duvarı kuralı ekleyecek ve uygulamayı yeniden başlatacaktır. Ardından ağınızdaki diğer cihazlar LAN adresini açabilecektir.',
         networkFirewallAllow: 'Güvenlik duvarı kuralına izin ver',
         networkFirewallStarted: 'Güvenlik duvarı kuralı istendi — Windows istemini onaylayın.',
         networkFirewallFailed: 'Güvenlik duvarı kuralı istenemedi.',

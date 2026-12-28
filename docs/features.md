@@ -168,8 +168,9 @@ Global behaviors apply across pages and are described first.
   Windows asks for Administrator approval and adds an inbound rule for TCP
   5178 on all profiles. Without that rule other devices are blocked even on a
   private network.
-- The setting is read at start-up, so saving a change restarts the server
-  automatically (§1.10). If the setting is on but the server has not rebound
+- The setting is read at start-up, so toggling it applies immediately: the new
+  value is saved and the server restarts automatically (§1.10). The Network
+  card has no Save button. If the setting is on but the server has not rebound
   yet, the page says a restart is needed.
 - The host PC must be running the app; there is no cloud or relay. There is
   also no login, so any device on the network that knows the address can read
@@ -1024,9 +1025,10 @@ show `Unsaved changes` while dirty.
 
 **Network**
 
-- `Network access (LAN)` switch. Turning it on asks for confirmation, then
-  starts the Windows Firewall helper with Administrator approval (inbound TCP
-  5178, all profiles). Saving a change restarts the server automatically.
+- `Network access (LAN)` switch. Toggling it saves immediately and restarts
+  the server automatically (no Save button). Turning it on asks for
+  confirmation, then starts the Windows Firewall helper with Administrator
+  approval (inbound TCP 5178, all profiles).
 - While it is on, the card shows the LAN address for other devices with a
   `Copy` button and a QR code. It shows a "restart the app to share" note when
   the server has not rebound yet, and a "no LAN address" note when the PC has

@@ -592,7 +592,7 @@ export const en = {
         lowStockDesc: 'Show a warning after each sale that leaves a product at or below its threshold.',
         networkDesc: 'Share the app with other devices on your local network.',
         networkAccess: 'Network access (LAN)',
-        networkAccessDesc: 'Allow other devices on your network to open the app. Saving restarts the server.',
+        networkAccessDesc: 'Allow other devices on your network to open the app. Toggling applies immediately and restarts the server.',
         networkUrl: 'LAN address for other devices',
         networkUrlHint: 'Open this address in a browser on another device on the same network.',
         networkUrlPending: 'Saved, but not listening yet — restart the app to share.',
@@ -600,7 +600,7 @@ export const en = {
         networkUrlCopied: 'Address copied',
         networkFirewallTitle: 'Allow LAN sharing for other devices?',
         networkFirewallDesc:
-          'This will ask Windows for Administrator to add a firewall rule for TCP 5178. Other devices on your network will then be able to open the LAN address.',
+          'This will ask Windows for Administrator to add a firewall rule for TCP 5178 and restart the app. Other devices on your network will then be able to open the LAN address.',
         networkFirewallAllow: 'Allow firewall rule',
         networkFirewallStarted: 'Firewall rule requested — approve the Windows prompt.',
         networkFirewallFailed: 'Could not request the firewall rule.',

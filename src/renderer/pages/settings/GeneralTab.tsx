@@ -79,7 +79,7 @@ export function GeneralTab(): React.JSX.Element {
 
   const currency = form.watch('currency') as StoreCurrency
   const dateFormat = form.watch('dateFormat') as StoreDateFormat
-  const networkAccess = form.watch('networkAccess')
+  const networkAccess = data?.general.networkAccess ?? false
   const preview = `${formatMoney(1234.5, currency)} • ${formatISO(new Date().toISOString(), dateFormat)}`
 
   useEffect(() => {
@@ -103,30 +103,30 @@ export function GeneralTab(): React.JSX.Element {
   }, [networkAccess])
 
   const onSubmit = form.handleSubmit((values) => {
-    const prevNetwork = data?.general.networkAccess
+    update.mutate({ section: 'general', patch: values })
+  })
+
+  // Network access is read at boot, so unlike the other General fields it is
+  // applied immediately (no Save button): persist the toggle, then restart the
+  // server so the new bind address takes effect.
+  const applyNetworkAccess = (next: boolean): void => {
     update.mutate(
-      { section: 'general', patch: values },
+      { section: 'general', patch: { networkAccess: next } },
       {
         onSuccess: () => {
-          // Network sharing rebinds 0.0.0.0/127.0.0.1 only on boot, so a
-          // toggle change restarts the server for the user (same flow as
-          // the manual Restart button below) instead of leaving a
-          // "restart required" pending state to discover.
-          if (prevNetwork !== undefined && prevNetwork !== values.networkAccess) {
-            void restartServer()
-          }
+          void restartServer()
         }
       }
     )
-  })
+  }
 
   const confirmFirewall = (): void => {
-    form.setValue('networkAccess', true, { shouldDirty: true })
     setShowFirewallPrompt(false)
     void window.api.network.enableFirewall().then(
       () => toast.success(t('settings.networkFirewallStarted')),
       () => toast.error(t('settings.networkFirewallFailed'))
     )
+    applyNetworkAccess(true)
   }
 
   const confirmRestart = (): void => {
@@ -378,12 +378,14 @@ export function GeneralTab(): React.JSX.Element {
                   <Switch
                     id="networkAccess"
                     checked={field.value}
+                    disabled={isSaving}
                     onCheckedChange={(next) => {
-                      if (next && !field.value) {
+                      if (next === field.value) return
+                      if (next) {
                         setShowFirewallPrompt(true)
                         return
                       }
-                      field.onChange(next)
+                      applyNetworkAccess(false)
                     }}
                   />
                 )}
@@ -432,7 +434,6 @@ export function GeneralTab(): React.JSX.Element {
               </div>
             ) : null}
           </CardContent>
-          <CardFooter className="gap-2">{saveButton}</CardFooter>
         </Card>
         <Card>
           <CardHeader>

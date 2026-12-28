@@ -3,8 +3,7 @@ import { createRoot } from 'react-dom/client'
 import App from './App'
 import './index.css'
 import './i18n'
-// No-op under Electron (preload already exposed window.api); installs the
-// fetch transport when the renderer is served by the Bun build.
+// Installs `window.api` over HTTP to the local Blood backend.
 import './lib/http-api'
 import { registerServiceWorker } from './lib/pwa'
 

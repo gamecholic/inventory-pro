@@ -68,8 +68,8 @@ export const updateCategoryInput = categoryInput.extend({ id: z.number().int().p
 export const updateSupplierInput = supplierInput.extend({ id: z.number().int().positive() })
 
 /**
- * Row shapes shared by main (Drizzle selects must satisfy these) and renderer.
- * Kept here so renderer never imports main code, not even types.
+ * Row shapes shared by the API contract and the renderer.
+ * Kept here so the renderer never imports backend code, not even types.
  */
 export interface SupplierRow {
   id: number

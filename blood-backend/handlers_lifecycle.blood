@@ -2,7 +2,6 @@ namespace inventory_blood_backend
 
 // ============================================================
 //  Lifecycle, settings, backup and database channels.
-//  Mirrors server/index.ts and src/main/ipc/backup.ts.
 // ============================================================
 
 fn handle_app_stop() -> str needs { Runtime } {

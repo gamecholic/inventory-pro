@@ -51,8 +51,8 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 export function withDefaults(stored: unknown): SettingsValues {
   const rec = isRecord(stored) ? stored : {}
   const generalStored: Record<string, unknown> = isRecord(rec.general) ? rec.general : {}
-  // Migrate legacy flags: Electron backup-on-close and the Bun auto-backup
-  // both become scheduledBackup when the new key was never set.
+  // Migrate legacy flags: backup-on-close and auto-backup both become
+  // scheduledBackup when the new key was never set.
   if (generalStored.scheduledBackup === undefined) {
     if (typeof generalStored.autoBackup === 'boolean') {
       generalStored.scheduledBackup = generalStored.autoBackup
@@ -62,8 +62,8 @@ export function withDefaults(stored: unknown): SettingsValues {
   }
   delete generalStored.autoBackup
   delete generalStored.backupOnClose
-  // Electron-era window flag: the Bun port opens a plain browser tab, so
-  // startMaximized is a no-op and is dropped from stored settings.
+  // Legacy window flag: the app opens a plain browser tab, so startMaximized
+  // is a no-op and is dropped from stored settings.
   delete generalStored.startMaximized
   return {
     general: { ...defaultSettings.general, ...generalStored },

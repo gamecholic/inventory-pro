@@ -17,10 +17,10 @@ import { useRestartStore } from '@/stores/restart'
  *   3. the tab reloads itself against the new instance.
  *
  * The new instance comes back on the same port and does not open a second
- * tab (INVENTORY_RELAUNCH in server/boot.ts), so the user keeps one tab.
+ * tab (INVENTORY_RELAUNCH in blood-backend/boot.blood), so the user keeps one tab.
  */
 
-/** /api/health payload (server/index.ts). */
+/** /api/health payload (blood-backend/app_server.blood). */
 export interface ServerHealth {
   ok: boolean
   version: string

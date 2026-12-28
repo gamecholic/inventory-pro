@@ -94,7 +94,7 @@ pub fn roaming_app_data() -> str needs { std.sys.Env } {
 }
 
 /// Default app data folder. Fresh installs use %LOCALAPPDATA%\Inventory Pro.
-/// Existing shops from the Bun/Electron app keep %APPDATA%\Inventory Pro when
+/// Existing shops from older installs keep %APPDATA%\Inventory Pro when
 /// that folder still holds inventory.db, so upgrades open the same database
 /// and backups without copying anything.
 pub fn user_data_dir() -> str needs { std.sys.Env, std.sys.Fs } {
@@ -374,9 +374,6 @@ pub fn open_browser_tab(url: str) needs { Win, std.sys.Env } {
 
 pub fn autostart_sync(enabled: bool) needs { Win, std.sys.Env } {
     let exe = exe_path()
-    let base = base_name(exe)
-    let lower = lower_ascii(base)
-    if lower == "bun.exe" { return }
     if enabled && exe.len() > 0 {
         let _ = win_run_set("Inventory Pro", "\"${exe}\"")
     } else {

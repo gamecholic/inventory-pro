@@ -1,8 +1,8 @@
 /*
  * Inventory Pro service worker.
  *
- * The app is a Bun server on this PC and its data is live, so this worker
- * never caches /api/* responses. It only keeps the built app shell and the
+ * The app is served by the local Blood backend on this PC and its data is live,
+ * so this worker never caches /api/* responses. It only keeps the built app shell and the
  * hashed assets, which makes the installed window open (with normal loading /
  * error states) while the server is restarting or momentarily down.
  *

@@ -3,9 +3,9 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
-// Standalone renderer server for Playwright (dev:renderer). Not used for packaging.
-// Also used by server/boot.ts (bun:start HMR): Bun serves /api, Vite serves UI
-// live and proxies /api to Bun, giving real HMR from a single `npm run bun:start`.
+// Renderer dev server (`npm run dev:renderer`). Serves the UI with HMR and
+// proxies /api to a running Blood backend (PORT, default 5178). Not used for
+// packaging; `npm run build:web` builds the static site the Blood exe serves.
 export default defineConfig({
   root: 'src/renderer',
   resolve: {
@@ -21,8 +21,7 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       '/api': {
-        // boot.ts passes PORT=actual Bun port so this stays correct even when
-        // 5178 is taken and Bun picks the next free port.
+        // Point at the port the Blood backend is listening on.
         target: `http://127.0.0.1:${process.env.PORT ?? 5178}`,
         changeOrigin: true
       }

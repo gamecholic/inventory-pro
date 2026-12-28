@@ -1,7 +1,7 @@
 namespace inventory_blood_backend
 
 // ============================================================
-//  Installer-based updater, port of server/updater.ts:
+//  Installer-based updater:
 //  check GitHub latest release, verify sha256 against
 //  checksums.txt, download installer to %TEMP%, install.
 // ============================================================

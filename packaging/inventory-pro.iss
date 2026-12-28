@@ -68,8 +68,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Registry]
 ; Autostart lives in HKCU so it needs no elevation. The value name must stay
-; identical to VALUE_NAME in src/main/autostart.ts: the app owns this entry
-; and the Settings > General switch deletes it by that exact name.
+; identical to autostart_sync in blood-backend/boot.blood: the app owns this
+; entry and the Settings > General switch deletes it by that exact name.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Inventory Pro"; ValueData: """{app}\{#AppExe}"""; Flags: uninsdeletevalue; Tasks: startup
 ; Installers up to 1.3.13 wrote "InventoryPro". Delete that alias on every
 ; install, whatever the task selection, so it cannot start the app behind the

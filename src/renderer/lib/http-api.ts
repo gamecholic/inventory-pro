@@ -3,12 +3,11 @@ import { createApi, type Invoke } from '@shared/api-surface'
 /**
  * Browser transport. Installs `window.api` over HTTP so every renderer call
  * site (window.api.sales.list, window.api.analytics.financial, ...) keeps
- * working unchanged. Loaded before React mounts; a no-op under Electron,
- * where preload already exposed the IPC-backed API.
+ * working unchanged. Loaded before React mounts.
  *
- * File channels need nothing special here: the server raises the native
- * Windows dialog itself and returns an absolute path (server/dialogs.ts), the
- * same contract Electron's dialog module provided.
+ * File channels need nothing special here: the Blood backend raises the native
+ * Windows dialog itself (`blood-backend/win_native.c`) and returns an absolute
+ * path.
  */
 
 const BASE = '/api'

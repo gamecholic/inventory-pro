@@ -7,9 +7,8 @@ import { useRestartStore } from '@/stores/restart'
  * wrong means either a frozen tab (never reloads) or a reload into a dead
  * server ("site can't be reached").
  *
- * This file runs under both suites (`npm run test` and `npm run test:bun`),
- * so it avoids runner-specific helpers: no `vi`, no `bun:test` — globals are
- * assigned directly and the mocks are plain functions.
+ * Avoids runner-specific helpers: no `vi`, globals are assigned directly and
+ * the mocks are plain functions.
  */
 
 const OLD_HEALTH = { ok: true, version: '1.3.10', pid: 111 }

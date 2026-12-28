@@ -66,9 +66,10 @@ export interface DbInfo {
 }
 
 /**
- * Transport contract. Electron binds this to `ipcRenderer.invoke`; the Bun
- * build binds it to `fetch`. Everything below is transport-agnostic, so the
- * renderer and the server share one definition of the API.
+ * Transport contract. The renderer binds this to `fetch` (`renderer/lib/http-api.ts`)
+ * posting to the Blood backend's `/api/<channel>`. Everything below is
+ * transport-agnostic, so the renderer and the backend share one definition of
+ * the API.
  */
 export type Invoke = <T>(channel: Channel, payload?: unknown) => Promise<T>
 

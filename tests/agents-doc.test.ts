@@ -2,7 +2,7 @@
  * Repo-contract test: AGENTS.md is always loaded into agent context, so it must
  * stay small, point at things that exist, and never drift from package.json.
  */
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it } from 'vitest'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 

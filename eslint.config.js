@@ -6,9 +6,21 @@ export default tseslint.config(
   ...tseslint.configs.recommended,
   {
     // Underscore-prefixed params are intentional unused placeholders (shim
-    // signatures, worker fixtures) across server/, src/ and e2e/.
+    // signatures, worker fixtures) across src/, e2e/, scripts/ and tests/.
     rules: {
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }]
+    }
+  },
+  {
+    // Node helper scripts (not app code) use Node globals.
+    files: ['scripts/**/*.mjs'],
+    languageOptions: {
+      globals: {
+        process: 'readonly',
+        console: 'readonly',
+        URL: 'readonly',
+        setTimeout: 'readonly'
+      }
     }
   },
   {
@@ -33,10 +45,6 @@ export default tseslint.config(
         {
           patterns: [
             {
-              group: ['../main/*', '../../main/*', '**/main/*', '**/main/**', '@/../main/*', 'electron'],
-              message: 'Renderer must not import main-process code. Use window.api.* via preload.'
-            },
-            {
               group: [
                 'fs',
                 'node:fs',
@@ -44,12 +52,9 @@ export default tseslint.config(
                 'fs/*',
                 'better-sqlite3',
                 'bun:sqlite',
-                'node:sqlite',
-                'drizzle-orm',
-                'drizzle-orm/*',
-                'exceljs'
+                'node:sqlite'
               ],
-              message: 'Renderer never touches fs, the database, or Excel directly. Use window.api.* via preload.'
+              message: 'Renderer never touches fs or the database directly. Use window.api.* via the HTTP transport.'
             }
           ]
         }

@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
-import { brotliCompressSync, gzipSync } from 'node:zlib'
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
@@ -25,8 +25,8 @@ function pwaServiceWorker(): Plugin {
   }
 }
 
-/** Emit .br/.gz twins of every compressible asset so server/index.ts can
- *  content-negotiate without re-compressing per request (low-end CPU win). */
+/** Emit .br/.gz twins of every compressible asset so blood-backend/web.blood
+ *  can content-negotiate without re-compressing per request (low-end CPU win). */
 function compressAssets(): Plugin {
   let outDir = ''
   return {
@@ -48,7 +48,10 @@ function compressAssets(): Plugin {
           if (!COMPRESSIBLE_EXTS.has(ext)) continue
           const data = readFileSync(full)
           writeFileSync(`${full}.gz`, gzipSync(data, { level: 9 }))
-          writeFileSync(`${full}.br`, brotliCompressSync(data, { quality: 11 }))
+          writeFileSync(
+            `${full}.br`,
+            brotliCompressSync(data, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11 } })
+          )
         }
       }
       walk(outDir)
@@ -56,8 +59,9 @@ function compressAssets(): Plugin {
   }
 }
 
-// Bun build: the renderer is a plain static site served by server/index.ts.
-// Same root/aliases as the Electron renderer, different outDir and base.
+// Static web build: the renderer is a plain static site served by the Blood
+// backend (blood-backend/web.blood). Same root/aliases as dev:renderer, with
+// outDir and base set for the packaged app.
 export default defineConfig({
   root: 'src/renderer',
   base: '/',

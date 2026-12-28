@@ -1,11 +1,10 @@
 # inventory-pro — Blood backend
 
-Standalone native Windows port of the inventory-pro backend, written in
-[Blood](https://blood-lang.org) 0.0.23. It is the backend that ships in
-`Inventory Pro.exe` (~8.5 MB release build, no Node/Bun/Electron runtime on the
-shop PC), serves the built renderer from `web/` and implements the complete
-`/api` contract of `src/shared/api.ts` (75 channels) on the same SQLite
-file/schema as the Bun reference in `server/`.
+Native Windows backend of the inventory-pro web application, written in
+[Blood](https://blood-lang.org) 0.0.23. It ships in `Inventory Pro.exe` (~8.5 MB
+release build, no Node/Bun/Electron runtime on the shop PC), serves the built
+renderer from `web/` and implements the complete `/api` contract of
+`src/shared/api.ts` (75 channels) on its SQLite file/schema.
 
 The shop PC only needs this exe plus Chrome/Edge (or any browser). The app runs
 as a local HTTP server on `127.0.0.1:5178` (tries 5178–5188; `PORT` overrides
@@ -37,8 +36,6 @@ opens a new tab in the user's browser.
 | `legacy.blood` | Old-app Excel workbook → current backup contract mapping |
 | `updater.blood` | GitHub Releases check/download/SHA-256 checksum/installer spawn (`Updater` service) |
 | `*_tests.blood` | `blood test` suites: handlers, static path rules, math/validators, updater checksum, JSON/Excel round-trips, legacy mapping |
-| `compare.mjs`, `bench.mjs`, `bench-results.json` | Early 15-channel parity/benchmark harnesses (historical; the portable build now covers all channels) |
-| `ui-web-example/` | Separate Blood package demonstrating `ui.web` (not part of the backend build) |
 | `package.blood`, `package.lock` | Blood manifest/dependency lock (`bsqlite`, `http`) |
 
 ## HTTP contract
@@ -139,15 +136,14 @@ Cancel).
 - `npm run app:build` → `dist/app/Inventory Pro.exe` (PE subsystem 2, ~8.5 MB);
   `npm run app:installer` → Inno Setup installer installs and runs the exe
   (`/api/health`, `/`, `app:ping`) and uninstalls cleanly
-- `npm run verify:fast`: passing (untouched Bun/TS reference side)
+- `npm run verify:fast`: passing (typecheck, lint, vitest)
 
 ## Notes / differences
 
 - `bsqlite` is a pure-Blood SQLite implementation; SQL is parsed per call, so
   raw SQL-heavy endpoints are somewhat slower than native C SQLite while
   still comfortably serving a shop LAN. Memory footprint is ~10 MB working set.
-- `percent_decode` leaves malformed `%` escapes literal instead of a JS
-  `URIError`.
+- `percent_decode` leaves malformed `%` escapes literal instead of throwing.
 - One SQLite connection is kept open behind the runtime mutex.
-- `server/` (Bun/TypeScript) remains as the reference implementation and
-  test/e2e target; the Blood backend is the shipped one.
+- The renderer (`src/renderer`) and Blood backend (`blood-backend/`) are the
+  only application layers; E2E tests spawn the built exe.

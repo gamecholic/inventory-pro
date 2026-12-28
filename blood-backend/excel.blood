@@ -2,7 +2,7 @@ namespace inventory_blood_backend
 
 // ============================================================
 //  Excel (.xlsx) backup writer/reader on top of zip.blood.
-//  Sheets and columns match src/main/db/excel.ts exactly.
+//  Sheets and columns match the backup contract.
 // ============================================================
 
 pub fn plain_cell(c: Cell) -> str {

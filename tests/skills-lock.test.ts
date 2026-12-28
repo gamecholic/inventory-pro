@@ -3,7 +3,7 @@
  * pstack skills are installed. The two skill trees must never grow a skill the
  * lock does not know about, and every locked skill must exist in .agents/skills.
  */
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it } from 'vitest'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 

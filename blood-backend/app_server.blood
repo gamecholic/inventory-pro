@@ -2,7 +2,6 @@ namespace inventory_blood_backend
 
 // ============================================================
 //  HTTP Exchange layer, SSE hub wiring and periodic ticker.
-//  Mirrors server/index.ts + boot.ts request handling.
 // ============================================================
 
 const HEALTH_ROUTE_LIMIT: u32 = 100u32

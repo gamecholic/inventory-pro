@@ -1,7 +1,7 @@
 namespace inventory_blood_backend
 
 // ============================================================
-//  Entry point. Mirrors server/boot.ts:
+//  Entry point:
 //  CLI (--stop / --restart / --add-firewall-rule), single
 //  instance reuse, port pick, autostart sync, then serve
 //  the Exchange + SSE hub + ticker stack.

@@ -1,8 +1,7 @@
 namespace inventory_blood_backend
 
 // ============================================================
-//  Static serving of the built React frontend (web/),
-//  mirroring serveStatic/serveFile in server/index.ts:
+//  Static serving of the built React frontend (web/):
 //  .br/.gz negotiation, content types, cache headers and the
 //  extension-less SPA shell fallback.
 // ============================================================

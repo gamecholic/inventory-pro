@@ -2,8 +2,7 @@ namespace inventory_blood_backend
 
 // ============================================================
 //  Legacy Excel import: converts the old app's lowercase table
-//  export into the current backup contract, mirroring
-//  src/main/db/legacyExcel.ts.
+//  export into the current backup contract.
 // ============================================================
 
 struct LRow {

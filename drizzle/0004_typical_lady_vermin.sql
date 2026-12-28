@@ -1,1 +1,0 @@
-ALTER TABLE `sale_items` ADD `unit_cost` real DEFAULT 0 NOT NULL;

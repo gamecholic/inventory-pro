@@ -10,9 +10,9 @@
 ## Verification
 - [ ] `npm run verify:fast` passes locally
 - [ ] `npm run verify` passes locally (if UI/flow touched)
-- [ ] New/changed behavior covered by tests (Vitest / bun / Playwright)
-- [ ] No new `any` across the renderer↔server boundary
-- [ ] Renderer still imports no `main/*`, `fs`, DB or ExcelJS
+- [ ] New/changed behavior covered by tests (Vitest / `blood test` / Playwright)
+- [ ] No new `any` across the renderer↔backend boundary
+- [ ] Renderer still imports no Node `fs`/DB modules
 
 ## Docs
 - [ ] `docs/features.md` updated if user-visible behavior changed

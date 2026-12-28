@@ -409,36 +409,10 @@ pub struct FirewallResult {
 pub fn enable_firewall(port: u16) -> FirewallResult needs { Win, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let exe = exe_path()
     let ed = dir_name(exe)
-    let candidates: Vec<str> = []
-    if ed.len() > 0 { candidates.push(join_path(ed, "enable-lan.ps1")) }
-    candidates.push("scripts\\enable-lan.ps1".clone())
-    candidates.push("enable-lan.ps1".clone())
-    let script: Option<str> = .None
-    for i in 0..candidates.len() {
-        let c = candidates[i].clone()
-        if win_is_file(c) {
-            let resolved = std.sys.Fs.resolve(c) catch {
-                err => c.clone()
-            }
-            script = .Some(resolved)
-            break
-        }
-    }
-    let ps = system32_exe("WindowsPowerShell\\v1.0\\powershell.exe")
-    match script {
-        .Some(path) => {
-            let params = "-NoProfile -ExecutionPolicy Bypass -File \"${path}\" -Port ${port}"
-            let ok = win_shell_runas(ps, params, ed, false)
-            launcher_log("firewall script ${path} launch=${ok}")
-            FirewallResult { started: ok, script: .Some(path) }
-        }
-        .None => {
-            let params = "--add-firewall-rule --port ${port}"
-            let ok = win_shell_runas(exe, params, ed, false)
-            launcher_log("firewall self-elevation launch=${ok}")
-            FirewallResult { started: ok, script: .None }
-        }
-    }
+    let params = "--add-firewall-rule --port ${port}"
+    let ok = win_shell_runas(exe, params, ed, false)
+    launcher_log("firewall self-elevation launch=${ok}")
+    FirewallResult { started: ok, script: .None }
 }
 
 // ---------------- startup cleanup ----------------

@@ -1,10 +1,9 @@
 /**
- * Builds the shippable app folder: native Blood exe + renderer + helper scripts.
+ * Builds the shippable app folder: native Blood exe + renderer.
  *
  *   dist/app/
  *     Inventory Pro.exe   (Blood release build, GUI subsystem)
  *     web/                (renderer build)
- *     enable-lan.ps1      (optional LAN firewall helper fallback)
  */
 import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -130,9 +129,6 @@ setWindowsGuiSubsystem(exePath)
 // 3. Assets the server reads at runtime.
 cpSync(join(root, 'out/web'), join(outDir, 'web'), { recursive: true })
 
-// LAN-sharing firewall helper used by the self-elevating exe fallback.
-const enableLan = join(root, 'scripts', 'enable-lan.ps1')
-if (existsSync(enableLan)) cpSync(enableLan, join(outDir, 'enable-lan.ps1'))
 if (existsSync(iconPath)) cpSync(iconPath, join(outDir, 'icon.ico'))
 
 // 4. App-local VC runtime. The Blood exe imports VCRUNTIME140.dll, which is

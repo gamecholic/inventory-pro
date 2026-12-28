@@ -115,7 +115,7 @@ src/renderer/public/{manifest.webmanifest,icons/}  PWA manifest + install icons
 src/renderer/pwa/sw.js                            service-worker template -> web/sw.js
 src/shared/{api,api-surface,settings,products,sale,sales,stock,normalizeTR,
         money,dates,units,analytics,expenses,backup,updater}.ts (+ *.test.ts)
-scripts/{build-app,build-installer,mock-updater-server.mjs,enable-lan.ps1}
+scripts/{build-app,build-installer,mock-updater-server.mjs}
 packaging/{inventory-pro.iss,icon.ico}
 ```
 
@@ -240,8 +240,7 @@ the address. It is documented to the user and must stay opt-in.
   queryable cloud API, so the state is only as current as Explorer's.
 - LAN sharing (features §1.11): `Network access (LAN)` switch, LAN URL + QR code,
   a UAC firewall helper for TCP 5178 (the exe self-elevates with
-  `--add-firewall-rule --port N`; `scripts/enable-lan.ps1` remains the fallback
-  when bundled beside the exe), and an automatic server restart when the
+  `--add-firewall-rule --port N`), and an automatic server restart when the
   setting changes. The host binds `0.0.0.0` instead of `127.0.0.1`; the LAN IP
   prefers `192.168.*` > `10.*` > `172.16–31.*`. No account, relay or cloud.
 - `Start with Windows` (features §9.1) replaces the old Electron

@@ -92,11 +92,14 @@ Order used by `resolve_db_path()`:
 
 Requires Blood 0.0.23 and, on Windows, LLVM's `clang` on `PATH` (e.g.
 `C:\Program Files\LLVM\bin`). `npm run app:build` at the repo root builds the
-renderer, compiles this backend to `dist/app/Inventory Pro.exe`, patches the PE
-subsystem to GUI and copies `web/`, `icon.ico` and helper scripts beside it.
+renderer, runs `blood pkg fetch` to populate/verify the locked official Blood
+packages, compiles this backend to `dist/app/Inventory Pro.exe`, patches the PE
+subsystem to GUI and copies `web/`, `icon.ico`, `vcruntime140.dll` and helper
+scripts beside it.
 
 ```powershell
 $env:PATH = "C:\Program Files\LLVM\bin;" + $env:PATH
+blood pkg fetch
 blood check
 blood test
 blood build --release -o inventory_blood_backend.exe

@@ -44,6 +44,17 @@ const llvmBin = join(process.env.ProgramFiles ?? 'C:\\Program Files', 'LLVM', 'b
 if (existsSync(join(llvmBin, 'clang.exe'))) {
   buildEnv.PATH = `${llvmBin};${buildEnv.PATH ?? ''}`
 }
+// Verify/fetch the locked official Blood packages (bsqlite, http, ...) into
+// the workspace store. On a fresh machine/CI runner `blood build` refuses to
+// verify package.lock until this has run once.
+const fetch = Bun.spawn([blood, 'pkg', 'fetch'], {
+  cwd: bloodDir,
+  env: buildEnv,
+  stdout: 'inherit',
+  stderr: 'inherit'
+})
+const fetchCode = await fetch.exited
+if (fetchCode !== 0) throw new Error(`blood pkg fetch failed with exit code ${fetchCode}`)
 const build = Bun.spawn([blood, 'build', '--release', '-o', exePath], {
   cwd: bloodDir,
   env: buildEnv,

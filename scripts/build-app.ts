@@ -1,14 +1,15 @@
 /**
- * Builds the shippable app folder: windowless exe + renderer + migrations.
+ * Builds the shippable app folder: native Blood exe + renderer + helper scripts.
  *
  *   dist/app/
- *     Inventory Pro.exe
- *     web/          (renderer build)
- *     drizzle/      (migrations, read at startup)
+ *     Inventory Pro.exe   (Blood release build, GUI subsystem)
+ *     web/                (renderer build)
+ *     enable-lan.ps1 etc. (optional helpers, also launchable from the exe)
  */
 import { $ } from 'bun'
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { Data, NtExecutable, NtExecutableResource, Resource } from 'resedit'
 
 const root = process.cwd()
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf-8')) as { version: string }
@@ -16,6 +17,7 @@ const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf-8')) as { v
 const outDir = join(root, 'dist/app')
 const exePath = join(outDir, 'Inventory Pro.exe')
 const iconPath = join(root, 'packaging/icon.ico')
+const bloodDir = join(root, 'blood-backend')
 
 console.log(`building Inventory Pro ${pkg.version}`)
 rmSync(outDir, { recursive: true, force: true })
@@ -24,50 +26,128 @@ mkdirSync(outDir, { recursive: true })
 // 1. Renderer (served from <app>/web).
 await $`npx vite build --config vite.web.config.ts`
 
-// 2. Single windowless exe. --windows-version wants four parts.
-// Spawned with an argv array (not the `$` shell) because the --define value
-// contains quotes, which cmd.exe mangles.
-const buildArgs = [
-  'build',
-  '--compile',
-  '--target=bun-windows-x64',
-  '--tsconfig-override',
-  './tsconfig.bun.json',
-  '--windows-hide-console',
-  '--windows-title',
-  'Inventory Pro',
-  '--windows-description',
-  'Inventory Pro',
-  '--windows-publisher',
-  'Inventory Pro',
-  '--windows-version',
-  `${pkg.version}.0`,
-  '--define',
-  `INVENTORY_VERSION="${pkg.version}"`,
-  ...(existsSync(iconPath) ? ['--windows-icon', iconPath] : []),
-  'server/boot.ts',
-  '--outfile',
-  exePath
-]
-if (!existsSync(iconPath)) console.log('note: packaging/icon.ico not found, building without a custom icon')
-
-const build = Bun.spawn([process.execPath, ...buildArgs], { cwd: root, stdout: 'inherit', stderr: 'inherit' })
+// 2. Native Blood backend. Locate the toolchain without requiring the caller to
+//    modify PATH: BLOOD_BIN, then the per-user Blood install, then PATH. clang
+//    from the default LLVM install is prepended when present.
+const bloodCandidates = [
+  process.env.BLOOD_BIN ?? '',
+  join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Blood', 'bin', 'blood.exe')
+].filter((p) => p.length > 0)
+const blood = bloodCandidates.find((p) => existsSync(p)) ?? Bun.which('blood')
+if (!blood) {
+  throw new Error(
+    'Blood toolchain not found. Install Blood 0.0.23 (https://blood-lang.org) or set BLOOD_BIN to blood.exe.'
+  )
+}
+const buildEnv: Record<string, string | undefined> = { ...process.env }
+const llvmBin = join(process.env.ProgramFiles ?? 'C:\\Program Files', 'LLVM', 'bin')
+if (existsSync(join(llvmBin, 'clang.exe'))) {
+  buildEnv.PATH = `${llvmBin};${buildEnv.PATH ?? ''}`
+}
+const build = Bun.spawn([blood, 'build', '--release', '-o', exePath], {
+  cwd: bloodDir,
+  env: buildEnv,
+  stdout: 'inherit',
+  stderr: 'inherit'
+})
 const buildCode = await build.exited
-if (buildCode !== 0) throw new Error(`bun build failed with exit code ${buildCode}`)
+if (buildCode !== 0) throw new Error(`blood build failed with exit code ${buildCode}`)
+if (!existsSync(exePath)) throw new Error(`Blood build did not produce ${exePath}`)
+
+// Blood links a console-subsystem exe without Windows resources. Embed our
+// .ico as the executable's icon group (Explorer, taskbar, shortcuts) and switch
+// the PE optional header to IMAGE_SUBSYSTEM_WINDOWS_GUI (2) so the installed
+// app opens without a black console window.
+function applyWindowsResources(path: string, iconFile: string): void {
+  const exe = NtExecutable.from(readFileSync(path))
+  const resources = NtExecutableResource.from(exe)
+  const ico = Data.IconFile.from(readFileSync(iconFile))
+  const icons = ico.icons.map((item) => item.data)
+  if (icons.length === 0) throw new Error(`icon file has no images: ${iconFile}`)
+  Resource.IconGroupEntry.replaceIconsForResource(resources.entries, 1, 0x0409, icons)
+  resources.outputResource(exe)
+  writeFileSync(path, Buffer.from(exe.generate()))
+}
+
+function setWindowsGuiSubsystem(path: string): void {
+  const buf = readFileSync(path)
+  const peOffset = buf.readUInt32LE(0x3c)
+  if (buf.toString('ascii', peOffset, peOffset + 4) !== 'PE\0\0') {
+    throw new Error('unexpected executable format: missing PE signature')
+  }
+  const optionalHeader = peOffset + 24
+  const magic = buf.readUInt16LE(optionalHeader)
+  if (magic !== 0x10b && magic !== 0x20b) {
+    throw new Error(`unexpected PE optional header magic 0x${magic.toString(16)}`)
+  }
+  const subsystemOffset = optionalHeader + 68
+  if (buf.readUInt16LE(subsystemOffset) !== 2) {
+    buf.writeUInt16LE(2, subsystemOffset)
+    writeFileSync(path, buf)
+  }
+}
+
+if (existsSync(iconPath)) applyWindowsResources(exePath, iconPath)
+setWindowsGuiSubsystem(exePath)
 
 // 3. Assets the server reads at runtime.
 cpSync(join(root, 'out/web'), join(outDir, 'web'), { recursive: true })
-cpSync(join(root, 'drizzle'), join(outDir, 'drizzle'), { recursive: true })
 
-// LAN-sharing firewall helper, launched elevated from Settings when the user
-// enables Network access. Optional in dev (scripts/ in repo), bundled beside
-// the exe in installs so the Settings prompt always finds it.
-// Server-control menu (restart / stop via --restart / --stop), double-clicked
-// outside the app, is bundled the same way.
+// LAN-sharing firewall helper (also used by the self-elevating exe fallback)
+// and the optional server-control wrappers. Optional in dev.
 for (const f of ['enable-lan.ps1', 'enable-lan.bat', 'server-control.bat', 'server-restart.bat']) {
   const src = join(root, 'scripts', f)
   if (existsSync(src)) cpSync(src, join(outDir, f))
 }
+if (existsSync(iconPath)) cpSync(iconPath, join(outDir, 'icon.ico'))
+
+// 4. App-local VC runtime. The Blood exe imports VCRUNTIME140.dll, which is
+//    not part of a fresh Windows 10 image (the UCRT api-ms-win-crt-* DLLs are
+//    OS components). Ship Microsoft's redistributable copy beside the exe so
+//    the loader finds it before System32 and no VC++ Redistributable install
+//    is needed on the shop PC.
+function findVcRuntime140(): string {
+  const explicit = process.env.VCRUNTIME140_DLL ?? ''
+  if (explicit && existsSync(explicit)) return explicit
+  const pf86 = process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)'
+  const vswhere = join(pf86, 'Microsoft Visual Studio', 'Installer', 'vswhere.exe')
+  if (existsSync(vswhere)) {
+    try {
+      const result = Bun.spawnSync(
+        [
+          vswhere,
+          '-latest',
+          '-products',
+          '*',
+          '-requires',
+          'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+          '-property',
+          'installationPath'
+        ],
+        { stdout: 'pipe', stderr: 'ignore' }
+      )
+      const installPath = new TextDecoder().decode(result.stdout).trim()
+      const redistRoot = join(installPath, 'VC', 'Redist', 'MSVC')
+      if (installPath && existsSync(redistRoot)) {
+        const versions = readdirSync(redistRoot).sort().reverse()
+        for (const version of versions) {
+          const dll = join(redistRoot, version, 'x64', 'Microsoft.VC143.CRT', 'vcruntime140.dll')
+          if (existsSync(dll)) return dll
+        }
+      }
+    } catch {
+      // fall through to the system copy
+    }
+  }
+  const systemDll = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'vcruntime140.dll')
+  if (existsSync(systemDll)) return systemDll
+  throw new Error(
+    'vcruntime140.dll not found. Install Visual Studio C++ Build Tools or set VCRUNTIME140_DLL to the x64 redistributable DLL.'
+  )
+}
+const vcRuntime140 = findVcRuntime140()
+cpSync(vcRuntime140, join(outDir, 'vcruntime140.dll'))
+console.log(`vc runtime: ${vcRuntime140}`)
 
 const sizeMb = (path: string): string => `${(statSync(path).size / 1024 / 1024).toFixed(1)} MB`
 

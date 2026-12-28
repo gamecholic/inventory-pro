@@ -1,0 +1,492 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  Boot / lifecycle helpers: paths, launcher log, local HTTP
+//  probes, instance discovery, browser opening, autostart and
+//  firewall rules. Windows-only, built on win.blood.
+// ============================================================
+
+pub const FIRST_PORT: u16 = 5178u16
+pub const LAST_PORT: u16 = 5188u16
+
+pub fn join_path(a: str, b: str) -> str {
+    if a.len() == 0 { return b.clone() }
+    let last = a.byte(a.len() - 1)
+    if last == 92u8 || last == 47u8 {
+        "${a}${b}"
+    } else {
+        "${a}\\${b}"
+    }
+}
+
+pub fn dir_name(path: str) -> str {
+    let cut: i64 = -1
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == 92u8 || b == 47u8 { cut = i.to_i64() }
+    }
+    if cut < 0 { return "" }
+    path[0..cut.to_u64()].clone()
+}
+
+pub fn base_name(path: str) -> str {
+    let cut: i64 = -1
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == 92u8 || b == 47u8 { cut = i.to_i64() }
+    }
+    if cut < 0 { return path.clone() }
+    path[(cut.to_u64() + 1)..path.len()].clone()
+}
+
+pub fn is_abs_path(p: str) -> bool {
+    let n = p.len()
+    if n >= 3 && ((p.byte(0) >= 65u8 && p.byte(0) <= 90u8) || (p.byte(0) >= 97u8 && p.byte(0) <= 122u8)) && p.byte(1) == 58u8 && (p.byte(2) == 92u8 || p.byte(2) == 47u8) {
+        return true
+    }
+    if n >= 2 && p.byte(0) == 92u8 && p.byte(1) == 92u8 { return true }
+    if n >= 1 && p.byte(0) == 47u8 { return true }
+    false
+}
+
+pub fn exe_path() -> str needs { Win, std.sys.Env } {
+    let p = win_self_exe()
+    if p.len() > 0 { return p }
+    let args = std.os.args()
+    if args.len() > 0 { return args[0].clone() }
+    ""
+}
+
+pub fn exe_dir() -> str needs { Win, std.sys.Env } {
+    dir_name(exe_path())
+}
+
+pub fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) => v
+        .None => fallback.clone()
+    }
+}
+
+pub fn env_u32(name: str) -> u32 needs { std.sys.Env } {
+    let raw = env_or(name, "")
+    let n: u32 = 0u32
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            n = n * 10u32 + (b - 48u8).to_u32()
+        } else if b == 32u8 || b == 9u8 || b == 13u8 || b == 10u8 {
+        } else {
+            return 0u32
+        }
+    }
+    n
+}
+
+pub fn local_app_data() -> str needs { std.sys.Env } {
+    let base = env_or("LOCALAPPDATA", "")
+    if base.len() > 0 { base } else { env_or("APPDATA", ".") }
+}
+
+pub fn roaming_app_data() -> str needs { std.sys.Env } {
+    let base = env_or("APPDATA", "")
+    if base.len() > 0 { base } else { local_app_data() }
+}
+
+/// Default app data folder. Fresh installs use %LOCALAPPDATA%\Inventory Pro.
+/// Existing shops from the Bun/Electron app keep %APPDATA%\Inventory Pro when
+/// that folder still holds inventory.db, so upgrades open the same database
+/// and backups without copying anything.
+pub fn user_data_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    let local = join_path(local_app_data(), "Inventory Pro")
+    let has_local = std.sys.Fs.exists(join_path(local.clone(), "inventory.db")) catch {
+        err => false
+    }
+    if has_local { return local }
+    let roaming = join_path(roaming_app_data(), "Inventory Pro")
+    if roaming != local {
+        let has_roaming = std.sys.Fs.exists(join_path(roaming.clone(), "inventory.db")) catch {
+            err => false
+        }
+        if has_roaming { return roaming }
+    }
+    local
+}
+
+pub fn launcher_log(line: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let dir = join_path(roaming_app_data(), "Inventory Pro")
+    let _ = std.sys.Fs.make_dir_all(dir) catch {
+        err => ()
+    }
+    let path = join_path(dir, "launcher.log")
+    let prev = std.sys.Fs.read_text(path) catch {
+        err => ""
+    }
+    let stamp = to_iso_ms(now_ns())
+    let body = "${prev}${stamp} ${line}\n"
+    let _ = std.sys.Fs.write(path, std.bytes.of_str(body)) catch {
+        err => ()
+    }
+}
+
+// ---------------- raw local HTTP probe ----------------
+
+pub struct HttpProbe {
+    pub status: u16
+    pub body: str
+}
+
+fn index_of(s: str, needle: str) -> i64 {
+    let n = s.len()
+    let m = needle.len()
+    if m == 0 || m > n { return -1 }
+    let i: u64 = 0
+    while i + m <= n {
+        let ok = true
+        for j in 0..m {
+            if s.byte(i + j) != needle.byte(j) {
+                ok = false
+                break
+            }
+        }
+        if ok { return i.to_i64() }
+        i += 1
+    }
+    -1
+}
+
+fn parse_status_line(resp: str) -> u16 {
+    if resp.len() < 12 { return 0u16 }
+    if !resp.starts_with("HTTP/") { return 0u16 }
+    let n = 0u32
+    for i in 9..12 {
+        let b = resp.byte(i)
+        if b < 48u8 || b > 57u8 { return 0u16 }
+        n = n * 10u32 + (b - 48u8).to_u32()
+    }
+    n.to_u16()
+}
+
+pub fn tcp_http(port: u16, request: str, timeout_ms: u64) -> Option<HttpProbe> needs { std.sys.Net, std.sys.Clock, Win } {
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.from_bits(0x7F000001u32), port }
+    let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 0i64, nsec: 400_000_000i64 })) catch {
+        err => return .None
+    }
+    defer std.sys.Net.close_quiet(move fd)
+    let _ = std.sys.Net.set_nonblocking(fd, true) catch {
+        err => return .None
+    }
+    let tx = std.bytes.Bytes.from_vec(std.bytes.of_str(request))
+    let off: u64 = 0
+    let total = tx.len()
+    let deadline = std.sys.Clock.now() + timeout_ms * 1_000_000u64
+    while off < total {
+        let sent = std.sys.Net.send_from(fd, tx, off) catch {
+            err => {
+                if err.kind is .WouldBlock {
+                    if std.sys.Clock.now() >= deadline { return .None }
+                    win_sleep(5u32)
+                    continue
+                }
+                return .None
+            }
+        }
+        if sent == 0 { return .None }
+        off += sent
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let got = std.sys.Net.recv_upto(fd, mut buf, 8192u64) catch {
+            err => {
+                if err.kind is .WouldBlock {
+                    if std.sys.Clock.now() >= deadline { break }
+                    win_sleep(5u32)
+                    continue
+                }
+                break
+            }
+        }
+        if got == 0 { break }
+        if buf.len() > 4_000_000u64 { break }
+    }
+    if buf.len() == 0 { return .None }
+    let text = std.text.from_utf8_slice(buf.view_of()) catch {
+        err => return .None
+    }
+    let sep = index_of(text, "\r\n\r\n")
+    if sep < 0 { return .None }
+    let head = text[0..sep.to_u64()].clone()
+    let body = text[(sep.to_u64() + 4u64)..text.len()].clone()
+    let status = parse_status_line(head)
+    if status == 0u16 { return .None }
+    .Some(HttpProbe { status, body })
+}
+
+pub fn http_get(port: u16, path: str, timeout_ms: u64) -> Option<HttpProbe> needs { std.sys.Net, std.sys.Clock, Win } {
+    let req = "GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n"
+    tcp_http(port, req, timeout_ms)
+}
+
+pub fn http_post_json(port: u16, path: str, body: str, timeout_ms: u64) -> Option<HttpProbe> needs { std.sys.Net, std.sys.Clock, Win } {
+    let req = "POST ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
+    tcp_http(port, req, timeout_ms)
+}
+
+fn parse_json_u32_after(body: str, key: str) -> u32 {
+    let marker = "\"${key}\":"
+    let idx = index_of(body, marker)
+    if idx < 0 { return 0u32 }
+    let i = idx.to_u64() + marker.len()
+    let n: u32 = 0u32
+    while i < body.len() {
+        let b = body.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            n = n * 10u32 + (b - 48u8).to_u32()
+            i += 1
+        } else {
+            break
+        }
+    }
+    n
+}
+
+pub fn health_body(port: u16) -> Option<str> needs { std.sys.Net, std.sys.Clock, Win } {
+    match http_get(port, "/api/health", 1500u64) {
+        .Some(p) => {
+            if p.status != 200u16 { return .None }
+            if !std.text.contains(p.body, "\"ok\":true") { return .None }
+            .Some(p.body)
+        }
+        .None => .None
+    }
+}
+
+pub fn instance_pid_on(port: u16) -> u32 needs { std.sys.Net, std.sys.Clock, Win } {
+    match health_body(port) {
+        .Some(b) => parse_json_u32_after(b, "pid")
+        .None => 0u32
+    }
+}
+
+pub fn port_is_free(port: u16) -> bool needs { std.sys.Net, Win } {
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.from_bits(0x7F000001u32), port }
+    let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 0i64, nsec: 120_000_000i64 })) catch {
+        err => return true
+    }
+    std.sys.Net.close_quiet(move fd)
+    false
+}
+
+pub struct RunningInstance {
+    pub port: u16
+    pub pid: u32
+}
+
+pub fn find_running_instance() -> Option<RunningInstance> needs { std.sys.Env, std.sys.Net, std.sys.Clock, Win } {
+    match std.sys.Env.var("PORT") {
+        .Some(raw) => {
+            let port = std.num.parse_u16(raw.trim()) ?? 0u16
+            if port > 0u16 {
+                let pid = instance_pid_on(port)
+                if pid > 0u32 {
+                    return .Some(RunningInstance { port, pid })
+                }
+            }
+        }
+        .None => {}
+    }
+    let p: u32 = FIRST_PORT.to_u32()
+    let last: u32 = LAST_PORT.to_u32()
+    while p <= last {
+        let body = health_body(p.to_u16())
+        match body {
+            .Some(b) => {
+                let pid = parse_json_u32_after(b, "pid")
+                if pid > 0u32 {
+                    return .Some(RunningInstance { port: p.to_u16(), pid })
+                }
+            }
+            .None => {}
+        }
+        p += 1u32
+    }
+    .None
+}
+
+/// Gracefully stops the instance on `port` via /api/app:stop, falling
+/// back to terminating `pid` after 4 seconds.
+pub fn stop_instance(port: u16, pid: u32) -> bool needs { std.sys.Net, std.sys.Clock, Win } {
+    let _ = http_post_json(port, "/api/app:stop", "{\"payload\":{}}", 1500u64)
+    let waited: u32 = 0u32
+    while waited < 4000u32 {
+        win_sleep(200u32)
+        waited += 200u32
+        if instance_pid_on(port) != pid { return true }
+    }
+    if pid > 0u32 {
+        let _ = win_kill(pid)
+    }
+    let waited2: u32 = 0u32
+    while waited2 < 4000u32 {
+        win_sleep(200u32)
+        waited2 += 200u32
+        if instance_pid_on(port) == 0u32 { return true }
+    }
+    false
+}
+
+// ---------------- browser ----------------
+
+fn find_browser_under(base: str) -> Option<str> needs { Win } {
+    if base.len() == 0 { return .None }
+    let chrome = join_path(join_path(join_path(base, "Google"), "Chrome"), "Application\\chrome.exe")
+    if win_is_file(chrome) { return .Some(chrome) }
+    let edge = join_path(join_path(join_path(base, "Microsoft"), "Edge"), "Application\\msedge.exe")
+    if win_is_file(edge) { return .Some(edge) }
+    .None
+}
+
+pub fn find_browser() -> Option<str> needs { Win, std.sys.Env } {
+    match find_browser_under(env_or("PROGRAMFILES", "")) {
+        .Some(p) => return .Some(p)
+        .None => {}
+    }
+    match find_browser_under(env_or("PROGRAMFILES(X86)", "")) {
+        .Some(p) => return .Some(p)
+        .None => {}
+    }
+    find_browser_under(env_or("LOCALAPPDATA", ""))
+}
+
+pub fn open_browser_tab(url: str) needs { Win, std.sys.Env } {
+    if env_or("INVENTORY_NO_OPEN", "") == "1" { return }
+    match find_browser() {
+        .Some(browser) => {
+            let _ = win_spawn(browser, "--new-tab ${url}", "")
+        }
+        .None => {
+            let _ = win_spawn("cmd.exe", "/c start \"\" \"${url}\"", "")
+        }
+    }
+}
+
+// ---------------- autostart ----------------
+
+pub fn autostart_sync(enabled: bool) needs { Win, std.sys.Env } {
+    let exe = exe_path()
+    let base = base_name(exe)
+    let lower = lower_ascii(base)
+    if lower == "bun.exe" { return }
+    if enabled && exe.len() > 0 {
+        let _ = win_run_set("Inventory Pro", "\"${exe}\"")
+    } else {
+        let _ = win_run_delete("Inventory Pro")
+    }
+    let _ = win_run_delete("InventoryPro")
+}
+
+// ---------------- firewall ----------------
+
+fn system32_exe(name: str) -> str needs { std.sys.Env } {
+    let root = env_or("SystemRoot", "C:\\Windows")
+    join_path(join_path(root, "System32"), name)
+}
+
+pub fn add_firewall_rule(port: u16) needs { Win, std.sys.Env, std.sys.Clock, std.sys.Fs } {
+    let netsh = system32_exe("netsh.exe")
+    let rule = "Inventory Pro (${port})"
+    let del = "advfirewall firewall delete rule name=\"${rule}\""
+    let add = "advfirewall firewall add rule name=\"${rule}\" dir=in action=allow protocol=TCP localport=${port} profile=any"
+    let _ = win_spawn(netsh, del, "")
+    win_sleep(250u32)
+    let _ = win_spawn(netsh, add, "")
+    win_sleep(350u32)
+    launcher_log("firewall rule ${rule} applied")
+}
+
+pub struct FirewallResult {
+    pub started: bool
+    pub script: Option<str>
+}
+
+pub fn enable_firewall(port: u16) -> FirewallResult needs { Win, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let exe = exe_path()
+    let ed = dir_name(exe)
+    let candidates: Vec<str> = []
+    if ed.len() > 0 { candidates.push(join_path(ed, "enable-lan.ps1")) }
+    candidates.push("scripts\\enable-lan.ps1".clone())
+    candidates.push("enable-lan.ps1".clone())
+    let script: Option<str> = .None
+    for i in 0..candidates.len() {
+        let c = candidates[i].clone()
+        if win_is_file(c) {
+            let resolved = std.sys.Fs.resolve(c) catch {
+                err => c.clone()
+            }
+            script = .Some(resolved)
+            break
+        }
+    }
+    let ps = system32_exe("WindowsPowerShell\\v1.0\\powershell.exe")
+    match script {
+        .Some(path) => {
+            let params = "-NoProfile -ExecutionPolicy Bypass -File \"${path}\" -Port ${port}"
+            let ok = win_shell_runas(ps, params, ed, false)
+            launcher_log("firewall script ${path} launch=${ok}")
+            FirewallResult { started: ok, script: .Some(path) }
+        }
+        .None => {
+            let params = "--add-firewall-rule --port ${port}"
+            let ok = win_shell_runas(exe, params, ed, false)
+            launcher_log("firewall self-elevation launch=${ok}")
+            FirewallResult { started: ok, script: .None }
+        }
+    }
+}
+
+// ---------------- startup cleanup ----------------
+
+pub fn cleanup_stale_files() needs { Win, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let temp = env_or("TEMP", "")
+    if temp.len() > 0 {
+        let dir = join_path(temp, "inventory-pro-update")
+        let entries = std.sys.Fs.list(dir) catch {
+            err => Vec.new<std.sys.DirEntry>()
+        }
+        for i in 0..entries.len() {
+            let name = entries[i].name
+            let lower = lower_ascii(name)
+            if lower.ends_with(".exe") || lower == "launch-update.bat" {
+                let _ = std.sys.Fs.remove(join_path(dir, name)) catch {
+                    err => ()
+                }
+            }
+        }
+    }
+    let exe = exe_path()
+    if exe.len() > 0 {
+        let old = "${exe}.old"
+        let _ = std.sys.Fs.remove(old) catch {
+            err => ()
+        }
+    }
+}
+
+pub fn spawn_self_relaunch(port: u16, cwd: str) -> bool needs { Win, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let exe = exe_path()
+    if exe.len() == 0 { return false }
+    let pid = std.sys.Process.pid()
+    let ok = win_spawn_env3(
+        exe,
+        "",
+        cwd,
+        "INVENTORY_RELAUNCH",
+        "1",
+        "INVENTORY_RELAUNCH_PORT",
+        "${port}",
+        "INVENTORY_RELAUNCH_PID",
+        "${pid}",
+    )
+    launcher_log("relaunch spawn port=${port} old_pid=${pid} ok=${ok}")
+    ok
+}

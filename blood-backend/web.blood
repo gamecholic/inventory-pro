@@ -1,0 +1,235 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  Static serving of the built React frontend (web/),
+//  mirroring serveStatic/serveFile in server/index.ts:
+//  .br/.gz negotiation, content types, cache headers and the
+//  extension-less SPA shell fallback.
+// ============================================================
+
+pub fn static_text(status: u16, move msg: str) -> http.Response {
+    http.Response {
+        status,
+        content_type: "text/plain; charset=utf-8",
+        headers: "",
+        body: http.Body.Text(move msg),
+    }
+}
+
+/// True when the last path segment carries an extension ("app.js"
+/// but not "products").
+fn static_has_ext(sub: str) -> bool {
+    let last_slash: i64 = -1
+    let last_dot: i64 = -1
+    for i in 0u64..sub.len() {
+        let b = sub.byte(i)
+        if b == 47u8 || b == 92u8 {
+            last_slash = i.to_i64()
+        } else if b == 46u8 {
+            last_dot = i.to_i64()
+        }
+    }
+    last_dot > last_slash
+}
+
+fn static_ext(rel: str) -> str {
+    let last_slash: i64 = -1
+    let last_dot: i64 = -1
+    for i in 0u64..rel.len() {
+        let b = rel.byte(i)
+        if b == 47u8 || b == 92u8 {
+            last_slash = i.to_i64()
+            last_dot = -1
+        } else if b == 46u8 {
+            last_dot = i.to_i64()
+        }
+    }
+    if last_dot < 0 { return "".clone() }
+    updater_lower(rel[last_dot.to_u64()..rel.len()].clone())
+}
+
+fn static_content_type(rel: str) -> str {
+    let ext = static_ext(rel)
+    if ext == ".js" || ext == ".mjs" { return "text/javascript".clone() }
+    if ext == ".css" { return "text/css".clone() }
+    if ext == ".html" { return "text/html".clone() }
+    if ext == ".json" || ext == ".map" { return "application/json".clone() }
+    if ext == ".svg" { return "image/svg+xml".clone() }
+    if ext == ".png" { return "image/png".clone() }
+    if ext == ".ico" { return "image/x-icon".clone() }
+    if ext == ".woff2" { return "font/woff2".clone() }
+    if ext == ".woff" { return "font/woff".clone() }
+    if ext == ".ttf" { return "font/ttf".clone() }
+    if ext == ".webmanifest" { return "application/manifest+json".clone() }
+    if ext == ".txt" { return "text/plain; charset=utf-8".clone() }
+    if ext == ".wasm" { return "application/wasm".clone() }
+    if ext == ".webp" { return "image/webp".clone() }
+    if ext == ".jpg" || ext == ".jpeg" { return "image/jpeg".clone() }
+    if ext == ".gif" { return "image/gif".clone() }
+    "".clone()
+}
+
+fn static_slash(rel: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..rel.len() {
+        let b = rel.byte(i)
+        if b == 92u8 {
+            out.push_byte(47u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
+fn static_cache_control(rel: str) -> str {
+    let sl = static_slash(rel)
+    if rel.len() >= 5u64 && rel.ends_with(".html") { return "no-store".clone() }
+    if sl == "sw.js" || (sl.len() >= 6u64 && sl.ends_with("/sw.js")) { return "no-cache".clone() }
+    if sl.len() >= 12u64 && sl.ends_with(".webmanifest") { return "no-cache".clone() }
+    if sl.len() >= 7u64 && sl.starts_with("assets/") { return "public, max-age=31536000, immutable".clone() }
+    "public, max-age=86400".clone()
+}
+
+fn static_bad_path(rel: str) -> bool {
+    if rel.len() == 0u64 { return false }
+    if rel.byte(0u64) == 47u8 || rel.byte(0u64) == 92u8 { return true }
+    for i in 0..rel.len() {
+        let b = rel.byte(i)
+        if b == 0u8 || b == 92u8 || b == 58u8 { return true }
+    }
+    // Reject any ".." path segment.
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= rel.len() {
+        if i == rel.len() || rel.byte(i) == 47u8 {
+            let seg_len = i - start
+            if seg_len == 2u64 && rel.byte(start) == 46u8 && rel.byte(start + 1u64) == 46u8 {
+                return true
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    false
+}
+
+fn static_file_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch {
+        e => false
+    }
+}
+
+fn static_response_with_compression(
+    web_root: str,
+    rel: str,
+    accept: str,
+    suffix: str,
+    encoding: str,
+) -> Option<http.Response> needs { std.sys.Fs } {
+    if rel.len() == 0u64 { return .None }
+    let path = join_path(web_root, "${rel}${suffix}")
+    if !static_file_exists(path) { return .None }
+    let bytes = std.sys.Fs.read(path) catch {
+        e => return .None
+    }
+    let ct = static_content_type(rel)
+    let res = http.Response.bytes(200u16, bytes)
+    let res = if ct.len() > 0u64 { res.with_content_type(ct) } else { res }
+    let res = res
+        .with_header("Content-Encoding", encoding)
+        .with_header("Vary", "Accept-Encoding")
+        .with_header("Cache-Control", static_cache_control(rel))
+    .Some(res)
+}
+
+fn static_serve_file(web_root: str, rel: str, accept: str) -> Option<http.Response> needs { std.sys.Fs } {
+    if accept.len() > 0u64 && updater_contains(accept.clone(), "br") {
+        match static_response_with_compression(web_root, rel.clone(), accept.clone(), ".br", "br") {
+            .Some(r) => return .Some(r)
+            .None => {}
+        }
+    }
+    if accept.len() > 0u64 && updater_contains(accept, "gzip") {
+        match static_response_with_compression(web_root, rel.clone(), "".clone(), ".gz", "gzip") {
+            .Some(r) => return .Some(r)
+            .None => {}
+        }
+    }
+    let path = join_path(web_root, rel)
+    if rel.len() == 0u64 || !static_file_exists(path) { return .None }
+    let bytes = std.sys.Fs.read(path) catch {
+        e => return .None
+    }
+    let ct = static_content_type(rel)
+    let res = http.Response.bytes(200u16, bytes)
+    let res = if ct.len() > 0u64 { res.with_content_type(ct) } else { res }
+    let res = if static_has_ext(rel) { res.with_header("Cache-Control", static_cache_control(rel)) } else { res }
+    .Some(res)
+}
+
+/// Serves one static request from the web root. Unknown extension-less
+/// paths answer with index.html (SPA shell).
+pub fn serve_static(web_root: str, req: http.Request) -> http.Response needs { std.sys.Fs } {
+    let index_path = join_path(web_root, "index.html")
+    if !static_file_exists(index_path) {
+        return static_text(503u16, "Renderer build not found at ${web_root}.\nRun: npm run build:web")
+    }
+    let raw_path = std.text.from_utf8_slice(req.path()) catch {
+        std.Malformed { .. } => return static_text(400u16, "Bad Request")
+    }
+    let decoded = percent_decode(raw_path)
+    let rel = if decoded.len() == 0u64 || decoded == "/" {
+        "index.html".clone()
+    } else if decoded.byte(0u64) == 47u8 {
+        decoded[1..decoded.len()].clone()
+    } else {
+        decoded.clone()
+    }
+    if static_bad_path(rel) {
+        return static_text(403u16, "Forbidden")
+    }
+    let accept = match req.header("accept-encoding") {
+        .Some(v) => v
+        .None => "".clone()
+    }
+    match static_serve_file(web_root, rel.clone(), accept.clone()) {
+        .Some(r) => return r
+        .None => {}
+    }
+    if !static_has_ext(rel) {
+        match static_serve_file(web_root, "index.html".clone(), accept) {
+            .Some(r) => return r
+            .None => {}
+        }
+        return http.Response.bytes(200u16, std.sys.Fs.read(index_path) catch {
+            e => Vec.new<u8>()
+        }).with_content_type("text/html").with_header("Cache-Control", "no-store")
+    }
+    static_text(404u16, "Not found")
+}
+
+/// Resolves the web root: INVENTORY_WEB_ROOT, then WEB_ROOT, then
+/// web/ beside the executable, then the current directory.
+pub fn resolve_web_root() -> str needs { std.sys.Env, std.sys.Fs, Win } {
+    match std.sys.Env.var("INVENTORY_WEB_ROOT") {
+        .Some(v) => {
+            let t = v.trim()
+            if t.len() > 0u64 { return t.clone() }
+        }
+        .None => {}
+    }
+    match std.sys.Env.var("WEB_ROOT") {
+        .Some(v) => {
+            let t = v.trim()
+            if t.len() > 0u64 { return t.clone() }
+        }
+        .None => {}
+    }
+    let ed = exe_dir()
+    if ed.len() > 0u64 {
+        let beside = "${ed}\\web"
+        if static_file_exists(beside) { return beside }
+    }
+    "web"
+}

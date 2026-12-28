@@ -1,0 +1,283 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  Excel (.xlsx) backup writer/reader on top of zip.blood.
+//  Sheets and columns match src/main/db/excel.ts exactly.
+// ============================================================
+
+pub fn plain_cell(c: Cell) -> str {
+    if c.kind == 1u8 { return c.text.clone() }
+    if c.kind == 2u8 { return push_num_str(c.num) }
+    if c.kind == 3u8 {
+        if c.num != 0.0 { return "true" }
+        return "false"
+    }
+    ""
+}
+
+pub fn cell_json(c: Cell) -> str {
+    if c.kind == 1u8 { return json_str(c.text) }
+    if c.kind == 2u8 { return push_num_str(c.num) }
+    if c.kind == 3u8 {
+        if c.num != 0.0 { return "true" }
+        return "false"
+    }
+    "null"
+}
+
+fn col_letter(idx: u64) -> str {
+    let n = idx + 1u64
+    let out = ""
+    while n > 0u64 {
+        let rem = (n - 1u64) % 26u64
+        let ch = ""
+        std.text.push_byte(mut ch, (65u64 + rem).to_u8())
+        out = "${ch}${out}"
+        n = (n - 1u64) / 26u64
+    }
+    out
+}
+
+fn push_cell_xml(mut out: str, row_no: u64, col: u64, c: Cell) {
+    if c.kind == 0u8 { return }
+    let cell_ref = "${col_letter(col)}${row_no}"
+    if c.kind == 1u8 {
+        out.push("<c r=\"${cell_ref}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">")
+        out.push(xml_escape(c.text))
+        out.push("</t></is></c>")
+    } else if c.kind == 2u8 {
+        out.push("<c r=\"${cell_ref}\"><v>")
+        out.push(push_num_str(c.num))
+        out.push("</v></c>")
+    } else if c.kind == 3u8 {
+        out.push("<c r=\"${cell_ref}\" t=\"b\"><v>")
+        out.push(if c.num != 0.0 { "1" } else { "0" })
+        out.push("</v></c>")
+    }
+}
+
+fn push_row_open(mut out: str, row_no: u64) {
+    out.push("<row r=\"${row_no}\">")
+}
+
+fn rowset_cell(rs: bsqlite.RowSet, r: u64, c: u64) -> Cell {
+    match rs.cell(r, c) {
+        .Some(v) => match v {
+            .Null => empty_cell()
+            .Int(n) => num_cell(n.to_f64())
+            .Real(f) => num_cell(f)
+            .Text(bytes) => {
+                let s = std.text.from_utf8_slice(bytes.view_of()) catch {
+                    err => ""
+                }
+                text_cell(s)
+            }
+            .Blob(_) => empty_cell()
+        }
+        .None => empty_cell()
+    }
+}
+
+fn table_sheet_xml(mut db: bsqlite.Database, sql: str, cols: [str]) -> str needs { std.sys.Fs } fails { ApiError } {
+    let rows = db.query(sql) catch {
+        e => fail err_500(bsqlite.error_text(e))
+    }
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>"
+    push_row_open(mut out, 1u64)
+    for c in 0..cols.len() {
+        push_cell_xml(mut out, 1u64, c, text_cell(cols[c]))
+    }
+    out.push("</row>")
+    for r in 0..rows.len() {
+        push_row_open(mut out, r + 2u64)
+        for c in 0..cols.len() {
+            push_cell_xml(mut out, r + 2u64, c, rowset_cell(rows, r, c))
+        }
+        out.push("</row>")
+    }
+    out.push("</sheetData></worksheet>")
+    out
+}
+
+fn settings_sheet_xml(mut db: bsqlite.Database) -> str needs { std.sys.Fs } fails { ApiError } {
+    let st = read_settings_state(mut db)?
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>"
+    push_row_open(mut out, 1u64)
+    push_cell_xml(mut out, 1u64, 0u64, text_cell("key"))
+    push_cell_xml(mut out, 1u64, 1u64, text_cell("value"))
+    out.push("</row>")
+    let keys: [str; 3] = ["general", "business", "receipt"]
+    let vals: [str; 3] = [general_section_json(st), business_section_json(st), receipt_section_json(st)]
+    for i in 0..3 {
+        let rn = i + 2u64
+        push_row_open(mut out, rn)
+        push_cell_xml(mut out, rn, 0u64, text_cell(keys[i]))
+        push_cell_xml(mut out, rn, 1u64, text_cell(vals[i]))
+        out.push("</row>")
+    }
+    out.push("</sheetData></worksheet>")
+    out
+}
+
+fn str_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.len() {
+        out.push(s.byte(i))
+    }
+    out
+}
+
+pub fn write_excel_backup(mut db: bsqlite.Database, path: str) needs { std.sys.Fs } fails { ApiError } {
+    let names: [str; 9] = [
+        "Settings", "Categories", "Suppliers", "Products", "Sales",
+        "SaleItems", "ExpenseCategories", "Expenses", "StockAdjustments"
+    ]
+    let sheet_xmls: Vec<str> = []
+    sheet_xmls.push(settings_sheet_xml(mut db)?)
+    sheet_xmls.push(table_sheet_xml(mut db, "SELECT id, name, description, created_at FROM categories ORDER BY id", ["id", "name", "description", "created_at"])?)
+    sheet_xmls.push(table_sheet_xml(mut db, "SELECT id, company_name, contact_person, phone, email, address, created_at, updated_at FROM suppliers ORDER BY id", ["id", "company_name", "contact_person", "phone", "email", "address", "created_at", "updated_at"])?)
+    sheet_xmls.push(table_sheet_xml(mut db, "SELECT id, name, barcode, category_id, unit, selling_price, cost_price, stock_qty, min_stock, supplier_id, description, archived_at, created_at, updated_at FROM products ORDER BY id", ["id", "name", "barcode", "category_id", "unit", "selling_price", "cost_price", "stock_qty", "min_stock", "supplier_id", "description", "archived_at", "created_at", "updated_at"])?)
+    sheet_xmls.push(table_sheet_xml(mut db, "SELECT id, receipt_no, created_at, subtotal, discount, total, payment_method, cash_amount, card_amount, change_amount, status, canceled_at FROM sales ORDER BY id", ["id", "receipt_no", "created_at", "subtotal", "discount", "total", "payment_method", "cash_amount", "card_amount", "change_amount", "status", "canceled_at"])?)
+    sheet_xmls.push(table_sheet_xml(mut db, "SELECT id, sale_id, product_id, product_name, unit, qty, unit_price, unit_cost, line_total FROM sale_items ORDER BY id", ["id", "sale_id", "product_id", "product_name", "unit", "qty", "unit_price", "unit_cost", "line_total"])?)
+    sheet_xmls.push(table_sheet_xml(mut db, "SELECT id, name, description, created_at FROM expense_categories ORDER BY id", ["id", "name", "description", "created_at"])?)
+    sheet_xmls.push(table_sheet_xml(mut db, "SELECT id, date, amount, description, category_id, payment_method, recipient, reference, notes, created_at, updated_at FROM expenses ORDER BY id", ["id", "date", "amount", "description", "category_id", "payment_method", "recipient", "reference", "notes", "created_at", "updated_at"])?)
+    sheet_xmls.push(table_sheet_xml(mut db, "SELECT id, product_id, qty_change, type, reason, cost_price, selling_price, created_at FROM stock_adjustments ORDER BY id", ["id", "product_id", "qty_change", "type", "reason", "cost_price", "selling_price", "created_at"])?)
+
+    // xl/workbook.xml
+    let wb = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>"
+    for i in 0..9 {
+        wb.push("<sheet name=\"${names[i]}\" sheetId=\"${i + 1}\" r:id=\"rId${i + 1}\"/>")
+    }
+    wb.push("</sheets></workbook>")
+
+    let rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+    for i in 0..9 {
+        rels.push("<Relationship Id=\"rId${i + 1}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet${i + 1}.xml\"/>")
+    }
+    rels.push("<Relationship Id=\"rId10\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>")
+    rels.push("</Relationships>")
+
+    let root_rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
+
+    let styles = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs></styleSheet>"
+
+    let ctypes = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>"
+    for i in 0..9 {
+        ctypes.push("<Override PartName=\"/xl/worksheets/sheet${i + 1}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>")
+    }
+    ctypes.push("</Types>")
+
+    let entries: Vec<ZipEntry> = []
+    entries.push(ZipEntry { name: "[Content_Types].xml", data: str_bytes(ctypes) })
+    entries.push(ZipEntry { name: "_rels/.rels", data: str_bytes(root_rels) })
+    entries.push(ZipEntry { name: "xl/workbook.xml", data: str_bytes(wb) })
+    entries.push(ZipEntry { name: "xl/_rels/workbook.xml.rels", data: str_bytes(rels) })
+    entries.push(ZipEntry { name: "xl/styles.xml", data: str_bytes(styles) })
+    for i in 0..9 {
+        entries.push(ZipEntry { name: "xl/worksheets/sheet${i + 1}.xml", data: str_bytes(sheet_xmls[i]) })
+    }
+    let data = zip_build(entries)
+    std.sys.Fs.write(path, data) catch {
+        err => fail err_500("Could not write Excel backup")
+    }
+}
+
+// ---------------- Reader ----------------
+
+fn settings_value_json(c: Cell) -> Option<str> {
+    if c.kind == 1u8 {
+        let parsed = std.json.Value.parse(c.text) catch {
+            std.json.Bad { .. } => return .None
+        }
+        return .Some(parsed.encode())
+    }
+    .Some(cell_json(c))
+}
+
+fn settings_json_from_sheet(sheet: Sheet) -> str {
+    let out = "{"
+    let first = true
+    if sheet.rows.len() > 1u64 {
+        for r in 1..sheet.rows.len() {
+            let row = sheet.rows[r].clone()
+            let key = if row.len() > 0u64 { plain_cell(row[0].clone()) } else { "".clone() }
+            if key.len() == 0u64 { continue }
+            let v = if row.len() > 1u64 { row[1].clone() } else { empty_cell() }
+            match settings_value_json(v) {
+                .Some(vj) => {
+                    if !first { out.push(",") }
+                    first = false
+                    out.push(json_str(key))
+                    out.push(":")
+                    out.push(vj)
+                }
+                .None => {}
+            }
+        }
+    }
+    out.push("}")
+    out
+}
+
+fn sheet_rows_json(sheet: Sheet) -> str {
+    let out = "["
+    if sheet.rows.len() > 1u64 {
+        let hdr = sheet.rows[0].clone()
+        for r in 1..sheet.rows.len() {
+            if r > 1u64 { out.push(",") }
+            let row = sheet.rows[r].clone()
+            out.push("{")
+            let first = true
+            for c in 0..hdr.len() {
+                if hdr[c].kind != 1u8 { continue }
+                if !first { out.push(",") }
+                first = false
+                out.push(json_str(hdr[c].text))
+                out.push(":")
+                if c < row.len() {
+                    out.push(cell_json(row[c].clone()))
+                } else {
+                    out.push("null")
+                }
+            }
+            out.push("}")
+        }
+    }
+    out.push("]")
+    out
+}
+
+fn require_sheet(wb: Workbook, name: str) -> Sheet fails { ApiError } {
+    match find_sheet(wb, name) {
+        .Some(i) => wb.sheets[i].clone()
+        .None => fail err_500("Missing sheet: ${name}")
+    }
+}
+
+fn opt_sheet_rows(wb: Workbook, name: str) -> str {
+    match find_sheet(wb, name) {
+        .Some(i) => sheet_rows_json(wb.sheets[i].clone())
+        .None => "[]".clone()
+    }
+}
+
+pub fn read_excel_backup(mut db: bsqlite.Database, path: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let raw = std.sys.Fs.read(path) catch {
+        err => fail err_500("Could not read Excel file")
+    }
+    let wb = parse_xlsx(raw.view_of())?
+    let settings_sheet = require_sheet(wb, "Settings")?
+    let cats_sheet = require_sheet(wb, "Categories")?
+    let prods_sheet = require_sheet(wb, "Products")?
+    let settings_json = settings_json_from_sheet(settings_sheet)
+    let cats = sheet_rows_json(cats_sheet)
+    let prods = sheet_rows_json(prods_sheet)
+    let sups = opt_sheet_rows(wb, "Suppliers")
+    let sales = opt_sheet_rows(wb, "Sales")
+    let items = opt_sheet_rows(wb, "SaleItems")
+    let expcats = opt_sheet_rows(wb, "ExpenseCategories")
+    let exps = opt_sheet_rows(wb, "Expenses")
+    let adjs = opt_sheet_rows(wb, "StockAdjustments")
+    let backup = "{\"app\":\"inventory-pro\",\"version\":${BACKUP_VERSION},\"exportedAt\":${json_str(to_iso_ms(now_ns()))},\"settings\":${settings_json},\"categories\":${cats},\"suppliers\":${sups},\"products\":${prods},\"sales\":${sales},\"sale_items\":${items},\"expense_categories\":${expcats},\"expenses\":${exps},\"stock_adjustments\":${adjs}}"
+    replace_all_json(mut db, backup)?
+}

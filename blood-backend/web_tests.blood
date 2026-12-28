@@ -1,0 +1,39 @@
+namespace inventory_blood_backend
+
+test "static path safety rejects traversal and absolute segments" {
+    assert !static_bad_path("")
+    assert !static_bad_path("index.html")
+    assert !static_bad_path("assets/index-abc123.js")
+    assert static_bad_path("/index.html")
+    assert static_bad_path("\\index.html")
+    assert static_bad_path("../secret.txt")
+    assert static_bad_path("assets/../secret.txt")
+    assert static_bad_path("assets/..")
+    assert static_bad_path("a\\b.js")
+    assert static_bad_path("C:/x.js")
+    assert !static_bad_path("assets/a..b.js")
+}
+
+test "SPA fallback decision only for extension-less paths" {
+    assert !static_has_ext("")
+    assert !static_has_ext("products")
+    assert !static_has_ext("settings/backup")
+    assert static_has_ext("assets/index-abc123.js")
+    assert static_has_ext("favicon.png")
+    assert static_has_ext("sw.js")
+}
+
+test "content types and cache headers match the server" {
+    assert static_content_type("assets/app.js") == "text/javascript"
+    assert static_content_type("assets/app.css") == "text/css"
+    assert static_content_type("index.html") == "text/html"
+    assert static_content_type("assets/logo.svg") == "image/svg+xml"
+    assert static_content_type("sw.js") == "text/javascript"
+    assert static_content_type("manifest.webmanifest") == "application/manifest+json"
+    assert static_content_type("unknown.xyz") == ""
+    assert static_cache_control("index.html") == "no-store"
+    assert static_cache_control("sw.js") == "no-cache"
+    assert static_cache_control("manifest.webmanifest") == "no-cache"
+    assert static_cache_control("assets/index-abc.js") == "public, max-age=31536000, immutable"
+    assert static_cache_control("favicon.ico") == "public, max-age=86400"
+}

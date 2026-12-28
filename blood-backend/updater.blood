@@ -1,0 +1,584 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  Installer-based updater, port of server/updater.ts:
+//  check GitHub latest release, verify sha256 against
+//  checksums.txt, download installer to %TEMP%, install.
+// ============================================================
+
+const UPDATE_REPO: str = "gamecholic/inventory-pro"
+const CHECKSUMS_ASSET: str = "checksums.txt"
+
+struct UpdaterState {
+    update_version: Option<str>
+    update_asset_url: Option<str>
+    update_asset_name: Option<str>
+    checksums_url: Option<str>
+    download_path: Option<str>
+    download_percent: f64
+    downloaded: bool
+}
+
+pub shareable service Updater {
+    fn get_version() -> Option<str>
+    fn get_asset_url() -> Option<str>
+    fn get_asset_name() -> Option<str>
+    fn get_checksums_url() -> Option<str>
+    fn get_download_path() -> Option<str>
+    fn get_progress() -> f64
+    fn is_downloaded() -> bool
+    fn clear_version()
+    fn set_release(version: str, asset_url: str, asset_name: str, checksums_url: str, keep_download: bool)
+    fn set_progress(p: f64)
+    fn set_downloaded(path: str)
+}
+
+pub layer Updater.Memory: Updater {
+    let st: std.sync.Mutex<UpdaterState> = std.sync.Mutex.new<UpdaterState>(UpdaterState {
+        update_version: Option<str>.None
+        update_asset_url: Option<str>.None
+        update_asset_name: Option<str>.None
+        checksums_url: Option<str>.None
+        download_path: Option<str>.None
+        download_percent: 0.0
+        downloaded: false
+    })
+
+    fn get_version() -> Option<str> {
+        std.sync.Mutex.with<UpdaterState, Option<str>>(st, { mut s: UpdaterState =>
+            match s.update_version {
+                .Some(v) => .Some(v.clone())
+                .None => .None
+            }
+        })
+    }
+
+    fn get_asset_url() -> Option<str> {
+        std.sync.Mutex.with<UpdaterState, Option<str>>(st, { mut s: UpdaterState =>
+            match s.update_asset_url {
+                .Some(v) => .Some(v.clone())
+                .None => .None
+            }
+        })
+    }
+
+    fn get_asset_name() -> Option<str> {
+        std.sync.Mutex.with<UpdaterState, Option<str>>(st, { mut s: UpdaterState =>
+            match s.update_asset_name {
+                .Some(v) => .Some(v.clone())
+                .None => .None
+            }
+        })
+    }
+
+    fn get_checksums_url() -> Option<str> {
+        std.sync.Mutex.with<UpdaterState, Option<str>>(st, { mut s: UpdaterState =>
+            match s.checksums_url {
+                .Some(v) => .Some(v.clone())
+                .None => .None
+            }
+        })
+    }
+
+    fn get_download_path() -> Option<str> {
+        std.sync.Mutex.with<UpdaterState, Option<str>>(st, { mut s: UpdaterState =>
+            match s.download_path {
+                .Some(v) => .Some(v.clone())
+                .None => .None
+            }
+        })
+    }
+
+    fn get_progress() -> f64 {
+        std.sync.Mutex.with<UpdaterState, f64>(st, { mut s: UpdaterState => s.download_percent })
+    }
+
+    fn is_downloaded() -> bool {
+        std.sync.Mutex.with<UpdaterState, bool>(st, { mut s: UpdaterState => s.downloaded })
+    }
+
+    fn clear_version() {
+        std.sync.Mutex.with<UpdaterState, ()>(st, { mut s: UpdaterState =>
+            s.update_version = Option<str>.None
+        })
+    }
+
+    fn set_release(version: str, asset_url: str, asset_name: str, checksums_url: str, keep_download: bool) {
+        std.sync.Mutex.with<UpdaterState, ()>(st, { mut s: UpdaterState =>
+            s.update_version = Option<str>.Some(version.clone())
+            s.update_asset_url = Option<str>.Some(asset_url.clone())
+            s.update_asset_name = Option<str>.Some(asset_name.clone())
+            s.checksums_url = Option<str>.Some(checksums_url.clone())
+            if !keep_download {
+                s.downloaded = false
+                s.download_path = Option<str>.None
+                s.download_percent = 0.0
+            }
+        })
+    }
+
+    fn set_progress(p: f64) {
+        std.sync.Mutex.with<UpdaterState, ()>(st, { mut s: UpdaterState => s.download_percent = p })
+    }
+
+    fn set_downloaded(path: str) {
+        std.sync.Mutex.with<UpdaterState, ()>(st, { mut s: UpdaterState =>
+            s.download_path = Option<str>.Some(path.clone())
+            s.downloaded = true
+            s.download_percent = 100.0
+        })
+    }
+}
+
+pub fn update_api_url() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("INVENTORY_UPDATE_API_URL") {
+        .Some(v) => v
+        .None => "https://api.github.com/repos/${UPDATE_REPO}/releases/latest"
+    }
+}
+
+fn updater_lower(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
+fn updater_contains(hay: str, needle: str) -> bool {
+    let n = hay.len()
+    let m = needle.len()
+    if m == 0u64 { return true }
+    if m > n { return false }
+    let i: u64 = 0u64
+    while i + m <= n {
+        let ok = true
+        let j: u64 = 0u64
+        while j < m {
+            if hay.byte(i + j) != needle.byte(j) {
+                ok = false
+                break
+            }
+            j += 1u64
+        }
+        if ok { return true }
+        i += 1u64
+    }
+    false
+}
+
+fn updater_error_json(msg: str) -> str {
+    "{\"status\":\"error\",\"message\":${json_str(msg)}}"
+}
+
+fn updater_str_field(v: std.json.Value, key: str) -> str {
+    match field_of(v, key) {
+        .Some(x) => match x.as_str() {
+            .Some(s) => s.trim().clone()
+            .None => ""
+        }
+        .None => ""
+    }
+}
+
+/// JS parseInt over one dotted component: leading integer prefix, 0 on failure.
+fn updater_parse_component(s: str) -> i64 {
+    let i: u64 = 0u64
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    let neg = false
+    if i < n {
+        let b = s.byte(i)
+        if b == 45u8 {
+            neg = true
+            i += 1u64
+        } else if b == 43u8 {
+            i += 1u64
+        }
+    }
+    let acc: i64 = 0i64
+    let digits = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { break }
+        if acc < 900000000000000i64 {
+            acc = acc * 10i64 + (b - 48u8).to_i64()
+        }
+        digits += 1u64
+        i += 1u64
+    }
+    if digits == 0u64 { return 0i64 }
+    if neg { -acc } else { acc }
+}
+
+fn updater_split_parts(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.len() == 0u64 {
+        out.push("".clone())
+        return out
+    }
+    let start: u64 = 0u64
+    for i in 0..s.len() {
+        if s.byte(i) == 46u8 {
+            out.push(s[start..i].clone())
+            start = i + 1u64
+        }
+    }
+    out.push(s[start..s.len()].clone())
+    out
+}
+
+fn updater_is_newer(candidate: str, current: str) -> bool {
+    let a_raw = candidate.clone()
+    if a_raw.len() > 0u64 && a_raw.byte(0u64) == 118u8 {
+        a_raw = a_raw[1..a_raw.len()].clone()
+    }
+    let a = updater_split_parts(a_raw)
+    let b = updater_split_parts(current.clone())
+    let max_len = if a.len() > b.len() { a.len() } else { b.len() }
+    for i in 0..max_len {
+        let x = if i < a.len() { updater_parse_component(a[i]) } else { 0i64 }
+        let y = if i < b.len() { updater_parse_component(b[i]) } else { 0i64 }
+        if x != y { return x > y }
+    }
+    false
+}
+
+fn updater_trim(s: str) -> str {
+    let start: u64 = 0u64
+    let end: u64 = s.len()
+    while start < end {
+        let b = s.byte(start)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 11u8 || b == 12u8 || b == 13u8 {
+            start += 1u64
+        } else {
+            break
+        }
+    }
+    while end > start {
+        let b = s.byte(end - 1u64)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 11u8 || b == 12u8 || b == 13u8 {
+            end -= 1u64
+        } else {
+            break
+        }
+    }
+    s[start..end].clone()
+}
+
+fn updater_hex_val(b: u8) -> i32 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_i32() }
+    if b >= 65u8 && b <= 70u8 { return (b - 55u8).to_i32() }
+    if b >= 97u8 && b <= 102u8 { return (b - 87u8).to_i32() }
+    -1
+}
+
+fn updater_hex_byte(mut out: str, b: u8) {
+    let hi = b / 16u8
+    let lo = b % 16u8
+    std.text.push_byte(mut out, if hi < 10u8 { 48u8 + hi } else { 87u8 + hi })
+    std.text.push_byte(mut out, if lo < 10u8 { 48u8 + lo } else { 87u8 + lo })
+}
+
+fn updater_sha256_hex(data: [u8]) -> str {
+    let digest = std.crypto.sha256(data)
+    let out = ""
+    for i in 0..32u64 {
+        updater_hex_byte(mut out, digest[i])
+    }
+    out
+}
+
+/// Port of parseChecksum from src/shared/updater.ts.
+pub fn parse_checksum(listing: str, file_name: str) -> Option<str> {
+    let target = updater_lower(file_name)
+    let lines = updater_split_lines(listing)
+    for li in 0..lines.len() {
+        let line = updater_trim(lines[li])
+        if line.len() < 66u64 { continue }
+        let hex_ok = true
+        for i in 0..64u64 {
+            if updater_hex_val(line.byte(i)) < 0 {
+                hex_ok = false
+                break
+            }
+        }
+        if !hex_ok { continue }
+        let sep = line.byte(64u64)
+        if sep != 32u8 && sep != 9u8 && sep != 11u8 && sep != 12u8 && sep != 13u8 { continue }
+        let j: u64 = 64u64
+        while j < line.len() {
+            let b = line.byte(j)
+            if b == 32u8 || b == 9u8 || b == 11u8 || b == 12u8 || b == 13u8 {
+                j += 1u64
+            } else {
+                break
+            }
+        }
+        if j < line.len() && line.byte(j) == 42u8 { j += 1u64 }
+        if j >= line.len() { continue }
+        let name_part = updater_trim(line[j..line.len()].clone())
+        if name_part.len() == 0u64 { continue }
+        let base = name_part.clone()
+        let cut: i64 = -1
+        for k in 0..name_part.len() {
+            let b = name_part.byte(k)
+            if b == 92u8 || b == 47u8 { cut = k.to_i64() }
+        }
+        if cut >= 0 {
+            base = name_part[(cut.to_u64() + 1u64)..name_part.len()].clone()
+        }
+        if updater_lower(base) == target {
+            let hash = updater_lower(line[0..64u64].clone())
+            return .Some(hash)
+        }
+    }
+    .None
+}
+
+fn updater_split_lines(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == 10u8 {
+            let end = if i > start && s.byte(i - 1u64) == 13u8 { i - 1u64 } else { i }
+            out.push(s[start..end].clone())
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if start < s.len() {
+        out.push(s[start..s.len()].clone())
+    }
+    out
+}
+
+enum UpGet {
+    Ok { resp: http.ClientResponse }
+    Err { msg: str }
+}
+
+fn updater_get(url: str, accept_json: bool) -> UpGet needs { http.Client } {
+    let headers: Vec<(str, str)> = []
+    if accept_json {
+        headers.push(("Accept", "application/vnd.github+json"))
+    }
+    headers.push(("User-Agent", "inventory-pro"))
+    let opts = http.RequestOptions { headers }
+    let resp = http.Client.get(url, opts) catch {
+        e => return UpGet.Err { msg: std.text.show(e) }
+    }
+    UpGet.Ok { resp }
+}
+
+fn updater_resp_text(resp: http.ClientResponse) -> Option<str> {
+    let text = std.text.from_utf8_slice(resp.bytes()) catch {
+        std.Malformed { .. } => return .None
+    }
+    .Some(text)
+}
+
+pub fn handle_updater_check() -> str needs { Updater, http.Client, std.sys.Env, std.sys.Clock, Win, std.sys.Fs } {
+    let url = update_api_url()
+    let got = updater_get(url, true)
+    let resp = match got {
+        .Ok { resp } => resp
+        .Err { msg } => return updater_error_json(msg)
+    }
+    if !resp.is_ok() {
+        return updater_error_json("GitHub returned ${resp.status}")
+    }
+    let text = match updater_resp_text(resp) {
+        .Some(t) => t
+        .None => return updater_error_json("GitHub returned invalid JSON")
+    }
+    let root = std.json.Value.parse(text) catch {
+        std.json.Bad { .. } => return updater_error_json("GitHub returned invalid JSON")
+    }
+    let version = updater_str_field(root, "tag_name")
+    if version.len() > 0u64 && version.byte(0u64) == 118u8 {
+        version = version[1..version.len()].clone()
+    }
+    if version.len() == 0u64 || !updater_is_newer(version.clone(), APP_VERSION) {
+        Updater.clear_version()
+        return "{\"status\":\"up-to-date\"}"
+    }
+    let asset_name = ""
+    let asset_url = ""
+    let checksums_url = ""
+    let found_asset = false
+    match field_of(root, "assets") {
+        .Some(av) => {
+            if av.is_array() {
+                for i in 0..av.len() {
+                    let item = match av.at_view(i) {
+                        .Some(x) => x.to_owned()
+                        .None => std.json.Value.Null
+                    }
+                    if !item.is_object() { continue }
+                    let name = updater_str_field(item, "name")
+                    let lower = updater_lower(name.clone())
+                    if !found_asset && updater_contains(lower.clone(), "setup") && name.len() > 4u64 && name.ends_with(".exe") {
+                        asset_name = name
+                        asset_url = updater_str_field(item, "browser_download_url")
+                        found_asset = true
+                    } else if checksums_url.len() == 0u64 && lower == CHECKSUMS_ASSET {
+                        checksums_url = updater_str_field(item, "browser_download_url")
+                    }
+                }
+            }
+        }
+        .None => {}
+    }
+    if !found_asset {
+        return updater_error_json("No installer asset found in the latest release")
+    }
+    if checksums_url.len() == 0u64 {
+        return updater_error_json("The latest release has no ${CHECKSUMS_ASSET}; refusing to update")
+    }
+    let already = false
+    match Updater.get_version() {
+        .Some(prev) => {
+            if prev == version && Updater.is_downloaded() { already = true }
+        }
+        .None => {}
+    }
+    Updater.set_release(version.clone(), asset_url, asset_name, checksums_url, already)
+    if already {
+        "{\"status\":\"downloaded\",\"version\":${json_str(version)}}"
+    } else {
+        "{\"status\":\"available\",\"version\":${json_str(version)}}"
+    }
+}
+
+fn updater_fetch_expected_checksum() -> Option<str> needs { Updater, http.Client } {
+    let checksums_url = match Updater.get_checksums_url() {
+        .Some(u) => u
+        .None => return .None
+    }
+    let asset_name = match Updater.get_asset_name() {
+        .Some(n) => n
+        .None => return .None
+    }
+    let got = updater_get(checksums_url, false)
+    let resp = match got {
+        .Ok { resp } => resp
+        .Err { msg } => {
+            let _ = msg
+            return .None
+        }
+    }
+    if !resp.is_ok() { return .None }
+    let text = match updater_resp_text(resp) {
+        .Some(t) => t
+        .None => return .None
+    }
+    parse_checksum(text, asset_name)
+}
+
+pub fn handle_updater_download() -> str needs { Updater, http.Client, std.sys.Env, std.sys.Clock, Win, std.sys.Fs } {
+    let version = match Updater.get_version() {
+        .Some(v) => v
+        .None => return "{\"status\":\"up-to-date\"}"
+    }
+    let asset_url = match Updater.get_asset_url() {
+        .Some(u) => u
+        .None => return "{\"status\":\"up-to-date\"}"
+    }
+    if Updater.is_downloaded() {
+        return "{\"status\":\"downloaded\",\"version\":${json_str(version)}}"
+    }
+    let expected = match updater_fetch_expected_checksum() {
+        .Some(h) => h
+        .None => {
+            let name = match Updater.get_asset_name() {
+                .Some(n) => n
+                .None => "the installer".clone()
+            }
+            return updater_error_json("No ${CHECKSUMS_ASSET} entry for ${name}; refusing to download it")
+        }
+    }
+    let dir = join_path(env_or("TEMP", "."), "inventory-pro-update")
+    let file_path = join_path(dir, "Inventory-Pro-Setup-${version}.exe")
+    let got = updater_get(asset_url, false)
+    let resp = match got {
+        .Ok { resp } => resp
+        .Err { msg } => return updater_error_json(msg)
+    }
+    if !resp.is_ok() {
+        return updater_error_json("Download failed: ${resp.status}")
+    }
+    std.sys.Fs.make_dir_all(dir) catch {
+        e => return updater_error_json(std.text.show(e))
+    }
+    let data_vec: Vec<u8> = Vec.new<u8>()
+    data_vec.push_bytes(resp.bytes())
+    let total = match resp.header("content-length") {
+        .Some(v) => std.num.parse_f64(updater_trim(v)) ?? 0.0
+        .None => 0.0
+    }
+    if total > 0.0 {
+        let pct = ((data_vec.len().to_f64() / total) * 100.0)
+        Updater.set_progress((pct + 0.5).floor())
+    }
+    let actual = updater_sha256_hex(data_vec.view_of())
+    if actual != expected {
+        let _ = std.sys.Fs.remove(file_path) catch { e => () }
+        Updater.set_progress(0.0)
+        return updater_error_json("Checksum mismatch for Inventory-Pro-Setup-${version}.exe; the download was discarded")
+    }
+    std.sys.Fs.write(file_path, data_vec) catch {
+        e => {
+            let _ = std.sys.Fs.remove(file_path.clone()) catch { e2 => () }
+            return updater_error_json(std.text.show(e))
+        }
+    }
+    Updater.set_downloaded(file_path)
+    "{\"status\":\"downloaded\",\"version\":${json_str(version)}}"
+}
+
+pub fn handle_updater_progress() -> str needs { Updater } {
+    let p = Updater.get_progress()
+    "{\"percent\":${p.to_i64()}}"
+}
+
+pub fn handle_updater_install() -> str needs { Updater, Runtime, Win, std.sys.Env, std.sys.Clock, std.sys.Fs } {
+    if !Updater.is_downloaded() { return "false" }
+    let dl = match Updater.get_download_path() {
+        .Some(p) => p
+        .None => return "false"
+    }
+    let port = Runtime.port()
+    let params = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /FORCECLOSEAPPLICATIONS"
+    let ok = win_spawn_env3(
+        dl.clone(),
+        params,
+        dir_name(dl.clone()),
+        "INVENTORY_RELAUNCH",
+        "1",
+        "INVENTORY_RELAUNCH_PORT",
+        "${port}",
+        "INVENTORY_VERSION",
+        "",
+    )
+    if !ok {
+        launcher_log("ERR update spawn failed: installer=${dl}")
+        return "false"
+    }
+    launcher_log("INFO update install: installer=${dl} port=${port}")
+    Runtime.request_stop_delayed(400u32)
+    "true"
+}

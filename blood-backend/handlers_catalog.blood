@@ -1,0 +1,446 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  Catalog, stock, sales actions, expenses and expense categories.
+// ============================================================
+
+fn hm_exec(mut db: bsqlite.Database, sql: str) needs { std.sys.Fs } fails { ApiError } {
+    let _ = db.exec(sql) catch { e => fail err_500(bsqlite.error_text(e)) }
+}
+
+fn hm_last_id(mut db: bsqlite.Database) -> i64 {
+    db.last_insert_rowid()
+}
+
+fn hm_id_from(obj: std.json.Value) -> i64 fails { ApiError } {
+    v_positive_int(req_field(obj, "id")?)?
+}
+
+fn hm_opt_id(obj: std.json.Value, key: str) -> Option<i64> fails { ApiError } {
+    match field_of(obj, key) {
+        .Some(v) => if v.is_null() { .None } else { .Some(v_positive_int(v)?) }
+        .None => .None
+    }
+}
+
+fn hm_id_sql(v: Option<i64>) -> str {
+    match v {
+        .Some(n) => "${n}"
+        .None => "NULL"
+    }
+}
+
+fn hm_text_or_null(s: str) -> str {
+    if s.len() == 0 { "NULL" } else { sql_text(s) }
+}
+
+fn hm_trimmed(v: std.json.Value, max_len: u64, fallback: str) -> str fails { ApiError } {
+    let s = v_str_max(v, max_len)?
+    s.trim().clone()
+}
+
+fn hm_email(v: std.json.Value) -> str fails { ApiError } {
+    let s = hm_trimmed(v, 200u64, "")?
+    if s.len() == 0 { return s }
+    let at: i64 = -1
+    let n = s.len()
+    for i in 0..n {
+        let b = s.byte(i)
+        if b <= 32u8 || b == 60u8 || b == 62u8 { fail err_400("Invalid email") }
+        if b == 64u8 {
+            if at >= 0 { fail err_400("Invalid email") }
+            at = i.to_i64()
+        }
+    }
+    if at <= 0 { fail err_400("Invalid email") }
+    let domain = s[(at.to_u64() + 1u64)..n].clone()
+    if domain.len() == 0 || !std.text.contains(domain, ".") || domain.starts_with(".") || domain.ends_with(".") {
+        fail err_400("Invalid email")
+    }
+    s
+}
+
+// ---------------- products ----------------
+
+struct ProductIn {
+    name: str
+    barcode: str
+    category_id: i64
+    unit: str
+    selling_price: f64
+    cost_price: f64
+    stock_qty: f64
+    min_stock: f64
+    supplier_id: Option<i64>
+    description: str
+}
+
+fn parse_product_input(obj: std.json.Value) -> ProductIn fails { ApiError } {
+    let name = match field_of(obj, "name") {
+        .Some(v) => v_str_max(v, 200)?.trim().clone()
+        .None => fail err_400("Required")
+    }
+    if name.len() == 0 { fail err_400("String must contain at least 1 character(s)") }
+    let barcode = match field_of(obj, "barcode") {
+        .Some(v) => v_str_max(v, 100)?.trim().clone()
+        .None => ""
+    }
+    let category_id = match field_of(obj, "categoryId") {
+        .Some(v) => v_positive_int(v)?
+        .None => fail err_400("Required")
+    }
+    let unit = match field_of(obj, "unit") {
+        .Some(v) => v_enum(v, ["pcs", "kg", "g", "l", "ml", "m", "box", "unit"])?
+        .None => "pcs"
+    }
+    let selling_price = match field_of(obj, "sellingPrice") {
+        .Some(v) => v_min_f64(v, 0.0)?
+        .None => fail err_400("Required")
+    }
+    let cost_price = match field_of(obj, "costPrice") {
+        .Some(v) => v_min_f64(v, 0.0)?
+        .None => fail err_400("Required")
+    }
+    let stock_qty = match field_of(obj, "stockQty") {
+        .Some(v) => v_min_f64(v, 0.0)?
+        .None => 0.0
+    }
+    let min_stock = match field_of(obj, "minStock") {
+        .Some(v) => v_min_f64(v, 0.0)?
+        .None => 5.0
+    }
+    let supplier_id = hm_opt_id(obj, "supplierId")?
+    let description = match field_of(obj, "description") {
+        .Some(v) => v_str_max(v, 2000)?
+        .None => ""
+    }
+    ProductIn { name, barcode, category_id, unit, selling_price, cost_price, stock_qty, min_stock, supplier_id, description }
+}
+
+fn hm_barcode_taken(mut db: bsqlite.Database, code: str, self_id: i64) -> bool needs { std.sys.Fs } fails { ApiError } {
+    if code.len() == 0 { return false }
+    let sql = "SELECT id FROM products WHERE barcode = ${sql_text(code)} LIMIT 1"
+    let rows = db.query(sql) catch { e => fail err_500(bsqlite.error_text(e)) }
+    if rows.len() == 0 { return false }
+    rs_i64(rows, 0, 0, 0) != self_id
+}
+
+fn hm_product_by_id(mut db: bsqlite.Database, id: i64, not_found_msg: str) -> str needs { std.sys.Fs } fails { ApiError } {
+    let sql = "SELECT ${PRODUCT_COLS} FROM products p LEFT JOIN categories c ON p.category_id = c.id WHERE p.id = ${id}"
+    let rows = db.query(sql) catch { e => fail err_500(bsqlite.error_text(e)) }
+    if rows.len() == 0 { fail err_500(not_found_msg) }
+    product_row_json(rows, 0)
+}
+
+fn hm_log_adjustment(mut db: bsqlite.Database, product_id: i64, qty_change: f64, typ: str, reason: str, cost: Option<f64>, selling: Option<f64>) needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let now = to_iso_ms(now_ns())
+    let cost_sql = match cost {
+        .Some(c) => push_num_str(c)
+        .None => "NULL"
+    }
+    let selling_sql = match selling {
+        .Some(s) => push_num_str(s)
+        .None => "NULL"
+    }
+    let sql = "INSERT INTO stock_adjustments (product_id, qty_change, type, reason, cost_price, selling_price, created_at) VALUES (${product_id}, ${push_num_str(qty_change)}, ${sql_text(typ)}, ${sql_text(reason)}, ${cost_sql}, ${selling_sql}, ${sql_text(now)})"
+    hm_exec(mut db, sql)?
+}
+
+pub fn handle_products_create(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let p = parse_product_input(obj)?
+    if hm_barcode_taken(mut db, p.barcode, 0)? {
+        fail err_500("Barcode ${p.barcode} is already used by another product")
+    }
+    let now = to_iso_ms(now_ns())
+    let selling = round2(p.selling_price)
+    let cost = round2(p.cost_price)
+    let sql = "INSERT INTO products (name, barcode, category_id, unit, selling_price, cost_price, stock_qty, min_stock, supplier_id, description, archived_at, created_at, updated_at) VALUES (${sql_text(p.name)}, ${hm_text_or_null(p.barcode)}, ${p.category_id}, ${sql_text(p.unit)}, ${push_num_str(selling)}, ${push_num_str(cost)}, ${push_num_str(p.stock_qty)}, ${push_num_str(p.min_stock)}, ${hm_id_sql(p.supplier_id)}, ${hm_text_or_null(p.description)}, NULL, ${sql_text(now)}, ${sql_text(now)})"
+    hm_exec(mut db, sql)?
+    let id = hm_last_id(mut db)
+    hm_log_adjustment(mut db, id, 0.0, "create", "Product created", .Some(cost), .Some(selling))?
+    hm_product_by_id(mut db, id, "Product not found after save")?
+}
+
+pub fn handle_products_update(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let id = hm_id_from(obj)?
+    let p = parse_product_input(obj)?
+    if hm_barcode_taken(mut db, p.barcode, id)? {
+        fail err_500("Barcode ${p.barcode} is already used by another product")
+    }
+    let prev_sql = "SELECT cost_price, selling_price FROM products WHERE id = ${id}"
+    let prev = db.query(prev_sql) catch { e => fail err_500(bsqlite.error_text(e)) }
+    let now = to_iso_ms(now_ns())
+    let selling = round2(p.selling_price)
+    let cost = round2(p.cost_price)
+    let sql = "UPDATE products SET name = ${sql_text(p.name)}, barcode = ${hm_text_or_null(p.barcode)}, category_id = ${p.category_id}, unit = ${sql_text(p.unit)}, selling_price = ${push_num_str(selling)}, cost_price = ${push_num_str(cost)}, stock_qty = ${push_num_str(p.stock_qty)}, min_stock = ${push_num_str(p.min_stock)}, supplier_id = ${hm_id_sql(p.supplier_id)}, description = ${hm_text_or_null(p.description)}, updated_at = ${sql_text(now)} WHERE id = ${id}"
+    hm_exec(mut db, sql)?
+    if prev.len() > 0 {
+        let old_cost = rs_f64(prev, 0, 0, 0.0)
+        let old_sell = rs_f64(prev, 0, 1, 0.0)
+        if old_cost != cost || old_sell != selling {
+            hm_log_adjustment(mut db, id, 0.0, "edit", "Product updated", .Some(cost), .Some(selling))?
+        }
+    }
+    hm_product_by_id(mut db, id, "Product not found after save")?
+}
+
+pub fn handle_products_archive(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let id = hm_id_from(obj)?
+    let now = to_iso_ms(now_ns())
+    hm_exec(mut db, "UPDATE products SET archived_at = ${sql_text(now)}, updated_at = ${sql_text(now)} WHERE id = ${id}")?
+    "true"
+}
+
+pub fn handle_products_restore(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let id = hm_id_from(obj)?
+    let now = to_iso_ms(now_ns())
+    hm_exec(mut db, "UPDATE products SET archived_at = NULL, updated_at = ${sql_text(now)} WHERE id = ${id}")?
+    "true"
+}
+
+// ---------------- stock ----------------
+
+pub fn handle_stock_adjust(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let product_id = match field_of(obj, "productId") {
+        .Some(v) => v_positive_int(v)?
+        .None => fail err_400("Required")
+    }
+    let typ = match field_of(obj, "type") {
+        .Some(v) => v_enum(v, ["add", "remove"])?
+        .None => fail err_400("Required")
+    }
+    let quantity = match field_of(obj, "quantity") {
+        .Some(v) => v_int_min(v, 1)?
+        .None => fail err_400("Required")
+    }
+    let new_cost_in: Option<f64> = match field_of(obj, "newCostPrice") {
+        .Some(v) => if v.is_null() { .None } else { .Some(v_min_f64(v, 0.0)?) }
+        .None => .None
+    }
+    let new_selling_in: Option<f64> = match field_of(obj, "newSellingPrice") {
+        .Some(v) => if v.is_null() { .None } else { .Some(v_min_f64(v, 0.0)?) }
+        .None => .None
+    }
+    let reason_in = match field_of(obj, "reason") {
+        .Some(v) => v_str_max(v, 1000)?.trim().clone()
+        .None => ""
+    }
+    let rows = db.query("SELECT stock_qty, cost_price, selling_price, archived_at FROM products WHERE id = ${product_id}") catch { e => fail err_500(bsqlite.error_text(e)) }
+    if rows.len() == 0 { fail err_500("Product not found") }
+    if !rs_is_null(rows, 0, 3) { fail err_500("Product is archived") }
+    let cur_qty = rs_f64(rows, 0, 0, 0.0)
+    let cur_cost = rs_f64(rows, 0, 1, 0.0)
+    let cur_selling = rs_f64(rows, 0, 2, 0.0)
+    let qty_f = quantity.to_f64()
+    let new_qty = cur_qty
+    let new_cost_val = cur_cost
+    if typ == "remove" {
+        let raw = cur_qty - qty_f
+        new_qty = if raw > 0.0 { raw } else { 0.0 }
+    } else {
+        let cost = match new_cost_in {
+            .Some(c) => c
+            .None => cur_cost
+        }
+        new_qty = cur_qty + qty_f
+        let new_value = cur_qty * cur_cost + qty_f * cost
+        new_cost_val = new_value / new_qty
+    }
+    let selling = round2(match new_selling_in {
+        .Some(s) => s
+        .None => cur_selling
+    })
+    let reason = if reason_in.len() == 0 { "Stock adjustment" } else { reason_in }
+    let now = to_iso_ms(now_ns())
+    let cost_rounded = round2(new_cost_val)
+    let qty_change = if typ == "add" { qty_f } else { -qty_f }
+    let _ = db.exec("BEGIN IMMEDIATE") catch { e => fail err_500(bsqlite.error_text(e)) }
+    let tx_ok = false
+    defer {
+        if !tx_ok {
+            let _ = db.exec("ROLLBACK") catch { err => bsqlite.Outcome { rows: 0, plan: .NoTable, peak_rows: 0 } }
+        }
+    }
+    hm_exec(mut db, "UPDATE products SET stock_qty = ${push_num_str(new_qty)}, cost_price = ${push_num_str(cost_rounded)}, selling_price = ${push_num_str(selling)}, updated_at = ${sql_text(now)} WHERE id = ${product_id}")?
+    hm_log_adjustment(mut db, product_id, qty_change, typ, reason, .Some(cost_rounded), .Some(selling))?
+    hm_exec(mut db, "COMMIT")?
+    tx_ok = true
+    let product = hm_product_by_id(mut db, product_id, "Product not found after adjustment")?
+    let out = "{\"product\":${product},\"reason\":${json_str(reason)}}"
+    out
+}
+
+pub fn handle_stock_history(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let product_id = match field_of(obj, "productId") {
+        .Some(v) => v_positive_int(v)?
+        .None => fail err_400("Required")
+    }
+    let sql = "SELECT created_at, type, cost_price, selling_price, reason FROM stock_adjustments WHERE product_id = ${product_id} AND (cost_price IS NOT NULL OR selling_price IS NOT NULL) ORDER BY created_at ASC, id ASC"
+    let rows = db.query(sql) catch { e => fail err_500(bsqlite.error_text(e)) }
+    let out = "["
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        let o = "{\"createdAt\":${json_str(rs_str(rows, i, 0))},\"type\":${json_str(rs_str(rows, i, 1))},\"costPrice\":"
+        push_json_opt_f64(mut o, rs_opt_f64(rows, i, 2))
+        o.push(",\"sellingPrice\":")
+        push_json_opt_f64(mut o, rs_opt_f64(rows, i, 3))
+        o.push(",\"reason\":")
+        o.push(json_str(rs_str(rows, i, 4)))
+        o.push("}")
+        out.push(o)
+    }
+    out.push("]")
+    out
+}
+
+// ---------------- categories ----------------
+
+fn hm_category_row_json(mut db: bsqlite.Database, id: i64) -> str needs { std.sys.Fs } fails { ApiError } {
+    let sql = "SELECT c.id, c.name, c.description, (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.archived_at IS NULL) FROM categories c WHERE c.id = ${id}"
+    let rows = db.query(sql) catch { e => fail err_500(bsqlite.error_text(e)) }
+    if rows.len() == 0 { return "null" }
+    let o = "{\"id\":"
+    push_json_int(mut o, rs_i64(rows, 0, 0, 0))
+    o.push(",\"name\":")
+    o.push(json_str(rs_str(rows, 0, 1)))
+    o.push(",\"description\":")
+    push_json_opt_str(mut o, rs_opt_str(rows, 0, 2))
+    o.push(",\"productCount\":")
+    push_json_int(mut o, rs_i64(rows, 0, 3, 0))
+    o.push("}")
+    o
+}
+
+pub fn handle_categories_create(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let name = match field_of(obj, "name") {
+        .Some(v) => v_str_max(v, 200)?.trim().clone()
+        .None => fail err_400("Required")
+    }
+    if name.len() == 0 { fail err_400("String must contain at least 1 character(s)") }
+    let description = match field_of(obj, "description") {
+        .Some(v) => v_str_max(v, 1000)?.trim().clone()
+        .None => ""
+    }
+    let now = to_iso_ms(now_ns())
+    hm_exec(mut db, "INSERT INTO categories (name, description, created_at) VALUES (${sql_text(name)}, ${hm_text_or_null(description)}, ${sql_text(now)})")?
+    let id = hm_last_id(mut db)
+    hm_category_row_json(mut db, id)?
+}
+
+pub fn handle_categories_update(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let id = hm_id_from(obj)?
+    let name = match field_of(obj, "name") {
+        .Some(v) => v_str_max(v, 200)?.trim().clone()
+        .None => fail err_400("Required")
+    }
+    if name.len() == 0 { fail err_400("String must contain at least 1 character(s)") }
+    let description = match field_of(obj, "description") {
+        .Some(v) => v_str_max(v, 1000)?.trim().clone()
+        .None => ""
+    }
+    hm_exec(mut db, "UPDATE categories SET name = ${sql_text(name)}, description = ${hm_text_or_null(description)} WHERE id = ${id}")?
+    hm_category_row_json(mut db, id)?
+}
+
+pub fn handle_categories_delete(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let id = hm_id_from(obj)?
+    let rows = db.query("SELECT COUNT(*) FROM products WHERE category_id = ${id} AND archived_at IS NULL") catch { e => fail err_500(bsqlite.error_text(e)) }
+    let count = if rows.len() > 0 { rs_i64(rows, 0, 0, 0) } else { 0 }
+    if count > 0 { fail err_500("Category has products and cannot be deleted") }
+    hm_exec(mut db, "DELETE FROM categories WHERE id = ${id}")?
+    "true"
+}
+
+// ---------------- suppliers ----------------
+
+struct SupplierIn {
+    company_name: str
+    contact_person: str
+    phone: str
+    email: str
+    address: str
+}
+
+fn parse_supplier_input(obj: std.json.Value) -> SupplierIn fails { ApiError } {
+    let company = match field_of(obj, "companyName") {
+        .Some(v) => v_str_max(v, 200)?.trim().clone()
+        .None => fail err_400("Required")
+    }
+    if company.len() == 0 { fail err_400("String must contain at least 1 character(s)") }
+    let contact = match field_of(obj, "contactPerson") {
+        .Some(v) => hm_trimmed(v, 200u64, "")?
+        .None => ""
+    }
+    let phone = match field_of(obj, "phone") {
+        .Some(v) => hm_trimmed(v, 50u64, "")?
+        .None => ""
+    }
+    let email = match field_of(obj, "email") {
+        .Some(v) => hm_email(v)?
+        .None => ""
+    }
+    let address = match field_of(obj, "address") {
+        .Some(v) => hm_trimmed(v, 1000u64, "")?
+        .None => ""
+    }
+    SupplierIn { company_name: company, contact_person: contact, phone: phone, email: email, address: address }
+}
+
+fn hm_supplier_row_json(mut db: bsqlite.Database, id: i64) -> str needs { std.sys.Fs } fails { ApiError } {
+    let sql = "SELECT id, company_name, contact_person, phone, email, address, created_at, updated_at FROM suppliers WHERE id = ${id}"
+    let rows = db.query(sql) catch { e => fail err_500(bsqlite.error_text(e)) }
+    if rows.len() == 0 { fail err_500("Supplier not found after save") }
+    let o = "{\"id\":${rs_i64(rows, 0, 0, 0)},\"companyName\":${json_str(rs_str(rows, 0, 1))},\"contactPerson\":"
+    push_json_opt_str(mut o, rs_opt_str(rows, 0, 2))
+    o.push(",\"phone\":")
+    push_json_opt_str(mut o, rs_opt_str(rows, 0, 3))
+    o.push(",\"email\":")
+    push_json_opt_str(mut o, rs_opt_str(rows, 0, 4))
+    o.push(",\"address\":")
+    push_json_opt_str(mut o, rs_opt_str(rows, 0, 5))
+    o.push(",\"createdAt\":")
+    o.push(json_str(rs_str(rows, 0, 6)))
+    o.push(",\"updatedAt\":")
+    o.push(json_str(rs_str(rows, 0, 7)))
+    o.push("}")
+    o
+}
+
+pub fn handle_suppliers_create(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let s = parse_supplier_input(obj)?
+    let now = to_iso_ms(now_ns())
+    let sql = "INSERT INTO suppliers (company_name, contact_person, phone, email, address, created_at, updated_at) VALUES (${sql_text(s.company_name)}, ${hm_text_or_null(s.contact_person)}, ${hm_text_or_null(s.phone)}, ${hm_text_or_null(s.email)}, ${hm_text_or_null(s.address)}, ${sql_text(now)}, ${sql_text(now)})"
+    hm_exec(mut db, sql)?
+    let id = hm_last_id(mut db)
+    hm_supplier_row_json(mut db, id)?
+}
+
+pub fn handle_suppliers_update(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let id = hm_id_from(obj)?
+    let s = parse_supplier_input(obj)?
+    let now = to_iso_ms(now_ns())
+    let sql = "UPDATE suppliers SET company_name = ${sql_text(s.company_name)}, contact_person = ${hm_text_or_null(s.contact_person)}, phone = ${hm_text_or_null(s.phone)}, email = ${hm_text_or_null(s.email)}, address = ${hm_text_or_null(s.address)}, updated_at = ${sql_text(now)} WHERE id = ${id}"
+    hm_exec(mut db, sql)?
+    hm_supplier_row_json(mut db, id)?
+}
+
+pub fn handle_suppliers_delete(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let id = hm_id_from(obj)?
+    let rows = db.query("SELECT COUNT(*) FROM products WHERE supplier_id = ${id} AND archived_at IS NULL") catch { e => fail err_500(bsqlite.error_text(e)) }
+    let count = if rows.len() > 0 { rs_i64(rows, 0, 0, 0) } else { 0 }
+    if count > 0 { fail err_500("Supplier has products and cannot be deleted") }
+    hm_exec(mut db, "DELETE FROM suppliers WHERE id = ${id}")?
+    "true"
+}

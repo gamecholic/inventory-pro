@@ -1,0 +1,338 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  HTTP Exchange layer, SSE hub wiring and periodic ticker.
+//  Mirrors server/index.ts + boot.ts request handling.
+// ============================================================
+
+const HEALTH_ROUTE_LIMIT: u32 = 100u32
+const SSE_ROUTE_ID: u32 = 109u32
+const NETWORK_INFO_FIRST: u32 = 110u32
+const NETWORK_INFO_LAST: u32 = 118u32
+const STATIC_ROOT_ROUTE: u32 = 200u32
+const STATIC_CATCH_ALL_FIRST: u32 = 201u32
+
+struct ApiReply {
+    pub status: u16
+    pub content_type: str
+    pub body: str
+}
+
+fn hex_val(b: u8) -> i32 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_i32() }
+    if b >= 65u8 && b <= 70u8 { return (b - 55u8).to_i32() }
+    if b >= 97u8 && b <= 102u8 { return (b - 87u8).to_i32() }
+    -1
+}
+
+/// Percent-decodes a route capture like JS decodeURIComponent.
+fn percent_decode(s: str) -> str {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == 37u8 && i + 2 < n {
+            let hi = hex_val(s.byte(i + 1))
+            let lo = hex_val(s.byte(i + 2))
+            if hi >= 0 && lo >= 0 {
+                buf.push_byte((hi * 16 + lo).to_u8())
+                i += 3
+                continue
+            }
+        }
+        buf.push_byte(b)
+        i += 1
+    }
+    buf.into_str_lossy()
+}
+
+fn parse_body_payload(req: http.Request) -> Option<std.json.Value> {
+    let parsed = std.json.Value.parse_bytes(req.body_bytes()) catch {
+        std.json.Bad { .. } => return .None
+    }
+    if !parsed.is_object() {
+        return .None
+    }
+    match field_of(parsed, "payload") {
+        .Some(v) => .Some(v)
+        .None => .None
+    }
+}
+
+fn make_response(status: u16, move content_type: str, move body: str) -> http.Response {
+    http.Response {
+        status,
+        content_type,
+        headers: "",
+        body: http.Body.Text(move body),
+    }
+}
+
+fn text_response(status: u16, move msg: str) -> http.Response {
+    make_response(status, "text/plain; charset=utf-8", move msg)
+}
+
+fn api_error_reply(e: ApiError) -> ApiReply {
+    ApiReply { status: e.status, content_type: "text/plain; charset=utf-8", body: e.msg.clone() }
+}
+
+fn handle_channel(
+    mut db: bsqlite.Database,
+    channel: str,
+    move payload: Option<std.json.Value>,
+) -> ApiReply needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, Win, Runtime, Updater, http.Client } {
+    let result = dispatch(mut db, channel, move payload) catch {
+        e => return api_error_reply(e)
+    }
+    ApiReply { status: 200u16, content_type: "application/json;charset=utf-8", body: result }
+}
+
+fn add_health_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(http.Method.Get, "/api/health", 0u32)?
+    b.add(http.Method.Post, "/api/health", 1u32)?
+    b.add(http.Method.Put, "/api/health", 2u32)?
+    b.add(http.Method.Delete, "/api/health", 3u32)?
+    b.add(http.Method.Patch, "/api/health", 4u32)?
+    b.add(http.Method.Options, "/api/health", 5u32)?
+    b.add(http.Method.Connect, "/api/health", 6u32)?
+    b.add(http.Method.Trace, "/api/health", 7u32)?
+    b.add(http.Method.Query, "/api/health", 8u32)?
+}
+
+fn add_channel_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    let pattern = "/api/*channel"
+    b.add(http.Method.Get, pattern, 100u32)?
+    b.add(http.Method.Post, pattern, 101u32)?
+    b.add(http.Method.Put, pattern, 102u32)?
+    b.add(http.Method.Delete, pattern, 103u32)?
+    b.add(http.Method.Patch, pattern, 104u32)?
+    b.add(http.Method.Options, pattern, 105u32)?
+    b.add(http.Method.Connect, pattern, 106u32)?
+    b.add(http.Method.Trace, pattern, 107u32)?
+    b.add(http.Method.Query, pattern, 108u32)?
+}
+
+fn add_network_info_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    let pattern = "/api/network-info"
+    b.add(http.Method.Get, pattern, 110u32)?
+    b.add(http.Method.Post, pattern, 111u32)?
+    b.add(http.Method.Put, pattern, 112u32)?
+    b.add(http.Method.Delete, pattern, 113u32)?
+    b.add(http.Method.Patch, pattern, 114u32)?
+    b.add(http.Method.Options, pattern, 115u32)?
+    b.add(http.Method.Connect, pattern, 116u32)?
+    b.add(http.Method.Trace, pattern, 117u32)?
+    b.add(http.Method.Query, pattern, 118u32)?
+}
+
+fn add_static_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(http.Method.Get, "/", STATIC_ROOT_ROUTE)?
+    b.add(http.Method.Get, "/*path", 201u32)?
+    b.add(http.Method.Post, "/*path", 202u32)?
+    b.add(http.Method.Put, "/*path", 203u32)?
+    b.add(http.Method.Delete, "/*path", 204u32)?
+    b.add(http.Method.Patch, "/*path", 205u32)?
+    b.add(http.Method.Options, "/*path", 206u32)?
+    b.add(http.Method.Connect, "/*path", 207u32)?
+    b.add(http.Method.Trace, "/*path", 208u32)?
+    b.add(http.Method.Query, "/*path", 209u32)?
+}
+
+fn close_db_holder(move holder: std.sync.Shared<std.sync.Mutex<Option<bsqlite.Database>>>) needs { std.sys.Fs } {
+    std.sync.Shared.release_mutex_with<Option<bsqlite.Database>>(move holder, |move st: Option<bsqlite.Database>| {
+        match move st {
+            .Some(db) => bsqlite.Database.close(move db)
+            .None => {}
+        }
+    })
+}
+
+fn read_network_access(path: str) -> bool needs { std.sys.Fs } {
+    let db = open_database(path.clone()) catch {
+        e => return false
+    }
+    let st = read_settings_state(mut db) catch {
+        e => {
+            bsqlite.Database.close(move db)
+            return false
+        }
+    }
+    let flag = st.network_access
+    bsqlite.Database.close(move db)
+    flag
+}
+
+fn network_info_json() -> str needs { Runtime, Win, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let port = Runtime.port()
+    let host = Runtime.host()
+    let lan_ip = win_lan_ip()
+    let db_path = resolve_db_path()
+    let network_access = read_network_access(db_path)
+    let out = "{\"lanIp\":"
+    push_json_opt_str(mut out, lan_ip.clone())
+    out.push(",\"port\":${port},\"host\":${json_str(host.clone())},\"networkAccess\":")
+    out.push(if network_access { "true" } else { "false" })
+    out.push(",\"url\":")
+    match lan_ip {
+        .Some(ip) => out.push(json_str("http://${ip}:${port}"))
+        .None => out.push("null")
+    }
+    out.push(",\"lanReachable\":")
+    out.push(if host == "0.0.0.0" { "true" } else { "false" })
+    out.push("}")
+    out
+}
+
+priv layer InventoryApp: http.Exchange needs {
+    std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, Win, Runtime, Updater, http.Client, http.SseHub
+} {
+    let db_path: str = resolve_db_path()
+    let web_root: str = resolve_web_root()
+    let holder: std.sync.Shared<std.sync.Mutex<Option<bsqlite.Database>>> = std.sync.Shared.new_mutex<Option<bsqlite.Database>>(.None)
+    defer close_db_holder(move holder)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        add_health_routes(mut b)?
+        add_channel_routes(mut b)?
+        b.add_stream(http.Method.Get, "/api/backup-events", SSE_ROUTE_ID)?
+        add_network_info_routes(mut b)?
+        add_static_routes(mut b)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let rid = meta.route_id
+        if rid < HEALTH_ROUTE_LIMIT {
+            let body = "{\"ok\":true,\"version\":\"${APP_VERSION}\",\"pid\":${std.sys.Process.pid()}}"
+            return http.Outcome.Reply(make_response(200u16, "application/json;charset=utf-8", body))
+        }
+        if rid == SSE_ROUTE_ID {
+            let _ = http.SseHub.subscribe(meta.conn_id, "backup-events")
+            return http.Outcome.Sse {
+                head: http.ResponseHead.sse(),
+                config: http.SseConfig { heartbeat_ms: 15000u64 },
+                flight: http.FlightId.new(109u64),
+            }
+        }
+        if rid >= NETWORK_INFO_FIRST && rid <= NETWORK_INFO_LAST {
+            return http.Outcome.Reply(make_response(200u16, "application/json;charset=utf-8", network_info_json()))
+        }
+        if rid >= 100u32 && rid <= 108u32 {
+            if req.method() != http.Method.Post {
+                return http.Outcome.Reply(text_response(405u16, "Use POST"))
+            }
+            let channel = percent_decode(req.param(0u64) ?? "")
+            let payload = parse_body_payload(req)
+            let reply: ApiReply = std.sync.Shared.with_mutex<Option<bsqlite.Database>, ApiReply>(holder, |mut st: Option<bsqlite.Database>| -> ApiReply {
+                match move st {
+                    .None => {
+                        let db = open_database(db_path.clone()) catch {
+                            e => {
+                                st = .None
+                                return ApiReply { status: 500u16, content_type: "text/plain; charset=utf-8", body: bsqlite.error_text(e) }
+                            }
+                        }
+                        let result = handle_channel(mut db, channel.clone(), move payload)
+                        st = .Some(move db)
+                        result
+                    }
+                    .Some(db) => {
+                        let result = handle_channel(mut db, channel.clone(), move payload)
+                        st = .Some(move db)
+                        result
+                    }
+                }
+            })
+            let ApiReply { status, content_type, body } = move reply
+            return http.Outcome.Reply(make_response(status, move content_type, move body))
+        }
+        http.Outcome.Reply(serve_static(web_root.clone(), req))
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        if meta.route_id == SSE_ROUTE_ID {
+            http.SseHub.unsubscribe(meta.conn_id, "backup-events")
+        }
+    }
+}
+
+struct TickState {
+    last_hour: i64
+    opened: bool
+}
+
+fn local_hour_bucket(ts_ns: i64, offset_s: i64) -> i64 {
+    let adj = ts_ns + offset_s * 1_000_000_000i64
+    if adj >= 0i64 {
+        adj / 3_600_000_000_000i64
+    } else {
+        -((-adj + 3_599_999_999_999i64) / 3_600_000_000_000i64)
+    }
+}
+
+priv layer AppTicker: http.Ticker needs {
+    Runtime, Win, std.sys.Env, std.sys.Fs, std.sys.Clock
+} {
+    let st: std.sync.Mutex<TickState> = std.sync.Mutex.new<TickState>(TickState { last_hour: -1i64, opened: false })
+
+    fn on_tick(_now_ms: u64) -> http.TickAction {
+        if Runtime.stop_requested() {
+            let delay = Runtime.take_stop_delay()
+            if delay > 0u32 { win_sleep(delay) }
+            return http.TickAction.Stop
+        }
+        let open_now = std.sync.Mutex.with<TickState, bool>(st, { mut s: TickState =>
+            if s.opened {
+                false
+            } else {
+                s.opened = true
+                true
+            }
+        })
+        if open_now {
+            tick_open_window()
+        }
+        let ts = now_ns()
+        let offset = now_zone_offset_s()
+        let hour = local_hour_bucket(ts, offset)
+        let due = std.sync.Mutex.with<TickState, bool>(st, { mut s: TickState =>
+            if s.last_hour < 0i64 {
+                s.last_hour = hour
+                false
+            } else if s.last_hour == hour {
+                false
+            } else {
+                s.last_hour = hour
+                true
+            }
+        })
+        if due {
+            let db_path = resolve_db_path()
+            match run_scheduled_backup(db_path, ts, offset) {
+                .Some(msg) => {
+                    launcher_log("scheduled-backup failed: ${msg}")
+                    Runtime.publish_backup_event(msg)
+                }
+                .None => {}
+            }
+        }
+        http.TickAction.Continue
+    }
+}
+
+fn tick_open_window() needs { Runtime, Win, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let port = Runtime.port()
+    let relaunch = env_or("INVENTORY_RELAUNCH", "") == "1"
+    let rport = std.num.parse_u16(env_or("INVENTORY_RELAUNCH_PORT", "0").trim()) ?? 0u16
+    let reuses = relaunch && rport > 0u16 && rport == port
+    if env_or("INVENTORY_NO_OPEN", "") == "1" {
+        launcher_log("window: skipped (INVENTORY_NO_OPEN=1)")
+        return
+    }
+    if relaunch && reuses {
+        launcher_log("window: relaunch — the existing tab reloads itself")
+        return
+    }
+    open_browser_tab("http://127.0.0.1:${port}")
+    launcher_log("window: opened http://127.0.0.1:${port}")
+}

@@ -4,7 +4,7 @@ REM Double-click this file. A small window opens with:
 REM   Restart - stops and starts the server again (app stays usable)
 REM   Stop    - stops the server (app closes)
 REM   Exit    - does nothing
-REM It calls the same exe with --restart / --stop (see server/boot.ts).
+REM It calls the same exe with --restart / --stop (see blood-backend/main.blood).
 REM The server is detached, so this window closes after the action.
 setlocal
 

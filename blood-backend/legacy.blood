@@ -1,0 +1,949 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  Legacy Excel import: converts the old app's lowercase table
+//  export into the current backup contract, mirroring
+//  src/main/db/legacyExcel.ts.
+// ============================================================
+
+struct LRow {
+    cols: Vec<(str, Cell)>
+}
+
+struct LVal {
+    kind: u8 // 0 missing/null, 1 string, 2 number, 3 boolean
+    s: str
+    n: f64
+    b: bool
+}
+
+fn l_missing() -> LVal {
+    LVal { kind: 0u8, s: "", n: 0.0, b: false }
+}
+
+fn l_text(s: str) -> LVal {
+    LVal { kind: 1u8, s: s.clone(), n: 0.0, b: false }
+}
+
+fn l_num(n: f64) -> LVal {
+    LVal { kind: 2u8, s: "", n, b: false }
+}
+
+fn l_bool(b: bool) -> LVal {
+    LVal { kind: 3u8, s: "", n: 0.0, b }
+}
+
+fn l_ascii_lower(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
+fn l_ascii_upper(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 97u8 && b <= 122u8 {
+            out.push_byte(b - 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
+fn l_cell_of(row: LRow, key: str) -> Cell {
+    for i in 0..row.cols.len() {
+        if row.cols[i].0 == key { return row.cols[i].1.clone() }
+    }
+    empty_cell()
+}
+
+fn l_number_value(c: Cell, fallback: f64) -> f64 {
+    if c.kind == 2u8 && is_finite_f64(c.num) { return c.num }
+    if c.kind == 1u8 {
+        let t = c.text.trim()
+        if t.len() > 0u64 {
+            let parsed = std.num.parse_f64(t) ?? std.f64.NAN
+            if is_finite_f64(parsed) { return parsed }
+        }
+    }
+    fallback
+}
+
+fn l_string_value(c: Cell, fallback: str) -> str {
+    if c.kind == 1u8 { return c.text.clone() }
+    if c.kind == 0u8 { return fallback.clone() }
+    if c.kind == 2u8 { return push_num_str(c.num) }
+    if c.kind == 3u8 {
+        if c.num != 0.0 { return "true" }
+        return "false"
+    }
+    fallback.clone()
+}
+
+fn l_nullable_string(c: Cell) -> Option<str> {
+    let r = l_string_value(c, "").trim()
+    if r.len() == 0u64 { return .None }
+    .Some(r.clone())
+}
+
+fn l_nullable_number(c: Cell) -> Option<f64> {
+    if c.kind == 0u8 { return .None }
+    if c.kind == 1u8 && c.text.len() == 0u64 { return .None }
+    let r = l_number_value(c, std.f64.NAN)
+    if is_finite_f64(r) { return .Some(r) }
+    .None
+}
+
+fn l_is_truthy(c: Cell) -> bool {
+    if c.kind == 3u8 { return c.num != 0.0 }
+    if c.kind == 2u8 { return c.num != 0.0 }
+    let t = l_ascii_lower(l_string_value(c, "").trim())
+    t == "true" || t == "yes" || t == "1"
+}
+
+fn l_is_truthy_val(v: LVal) -> bool {
+    if v.kind == 3u8 { return v.b }
+    if v.kind == 2u8 { return v.n != 0.0 }
+    let t = l_ascii_lower(v.s.trim())
+    t == "true" || t == "yes" || t == "1"
+}
+
+fn l_boolean_val(v: LVal, fallback: bool) -> bool {
+    if v.kind == 3u8 { return v.b }
+    if v.kind == 2u8 { return v.n != 0.0 }
+    if v.kind == 1u8 {
+        let n = l_ascii_lower(v.s.trim())
+        if n.len() == 0u64 { return fallback }
+        if n == "true" || n == "yes" || n == "1" || n == "y" || n == "on" { return true }
+        if n == "false" || n == "no" || n == "0" || n == "n" || n == "off" { return false }
+    }
+    fallback
+}
+
+fn l_number_val(v: LVal, fallback: f64) -> f64 {
+    if v.kind == 2u8 && is_finite_f64(v.n) { return v.n }
+    if v.kind == 1u8 && v.s.trim().len() > 0u64 {
+        let p = std.num.parse_f64(v.s.trim()) ?? std.f64.NAN
+        if is_finite_f64(p) { return p }
+    }
+    fallback
+}
+
+fn l_string_val(v: LVal, fallback: str) -> str {
+    if v.kind == 0u8 { return fallback.clone() }
+    if v.kind == 1u8 { return v.s.clone() }
+    if v.kind == 2u8 { return push_num_str(v.n) }
+    if v.b { return "true" }
+    "false"
+}
+
+fn l_is_digits(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+    }
+    true
+}
+
+fn l_parse_date_ns(raw: str) -> Option<i64> {
+    let t = raw.trim()
+    if t.len() == 10u64 {
+        let is_ymd = t.byte(4) == 45u8 && t.byte(7) == 45u8 &&
+            l_is_digits(t[0..4]) && l_is_digits(t[5..7]) && l_is_digits(t[8..10])
+        if is_ymd {
+            let iso = "${t}T00:00:00.000Z"
+            let r = std.time.parse_rfc3339(iso) catch {
+                std.Malformed { .. } => return .None
+            }
+            return .Some(r.ns)
+        }
+    }
+    let ok = true
+    let direct = std.time.Timestamp { ns: 0i64 }
+    try {
+        direct = std.time.parse_rfc3339(t)?
+    } catch {
+        std.Malformed { .. } => ok = false
+    }
+    if ok { return .Some(direct.ns) }
+    let norm = t
+    if norm.len() >= 19u64 && norm.byte(10) == 32u8 {
+        let rebuilt = "${norm[0..10]}T${norm[11..norm.len()]}"
+        norm = rebuilt
+    }
+    if norm.len() >= 19u64 && norm.byte(10) == 84u8 {
+        let has_tz = std.text.contains(norm, "Z") || std.text.contains(norm, "+") ||
+            (norm.len() > 20u64 && std.text.contains(norm[19..norm.len()], "-"))
+        if !has_tz {
+            norm = "${norm}Z"
+        }
+        let r2 = std.time.parse_rfc3339(norm) catch {
+            std.Malformed { .. } => return .None
+        }
+        return .Some(r2.ns)
+    }
+    .None
+}
+
+fn l_iso_date(c: Cell, now: i64) -> str {
+    if c.kind == 2u8 && is_finite_f64(c.num) {
+        let ms = if c.num > 100000000000.0 { c.num } else { (c.num - 25569.0) * 86400000.0 }
+        let ns_f = ms * 1000000.0
+        if ns_f >= -9.0e18 && ns_f <= 9.0e18 {
+            return to_iso_ms(ns_f.to_i64())
+        }
+    }
+    if c.kind == 1u8 && c.text.trim().len() > 0u64 {
+        match l_parse_date_ns(c.text.trim()) {
+            .Some(ns) => return to_iso_ms(ns)
+            .None => {}
+        }
+    }
+    to_iso_ms(now)
+}
+
+fn l_iso_date_val(c: Cell, now: i64) -> Option<str> {
+    if c.kind == 2u8 && is_finite_f64(c.num) {
+        let ms = if c.num > 100000000000.0 { c.num } else { (c.num - 25569.0) * 86400000.0 }
+        let ns_f = ms * 1000000.0
+        if ns_f >= -9.0e18 && ns_f <= 9.0e18 {
+            return .Some(to_iso_ms(ns_f.to_i64()))
+        }
+    }
+    if c.kind == 1u8 && c.text.trim().len() > 0u64 {
+        match l_parse_date_ns(c.text.trim()) {
+            .Some(ns) => return .Some(to_iso_ms(ns))
+            .None => {}
+        }
+    }
+    .None
+}
+
+fn l_rows(sheet: Option<Sheet>) -> Vec<LRow> {
+    let out: Vec<LRow> = []
+    match sheet {
+        .None => return out
+        .Some(sh) => {
+            if sh.rows.len() == 0u64 { return out }
+            let header = sh.rows[0].clone()
+            let r: u64 = 1u64
+            while r < sh.rows.len() {
+                let values = sh.rows[r].clone()
+                let cols: Vec<(str, Cell)> = []
+                let c: u64 = 0u64
+                while c < header.len() {
+                    let h = header[c].clone()
+                    if h.kind == 1u8 {
+                        let v = if c < values.len() { values[c].clone() } else { empty_cell() }
+                        cols.push((h.text.clone(), v))
+                    }
+                    c += 1u64
+                }
+                if cols.len() > 0u64 {
+                    out.push(LRow { cols })
+                }
+                r += 1u64
+            }
+        }
+    }
+    out
+}
+
+fn l_sheet(wb: Workbook, name: str) -> Option<Sheet> {
+    match find_sheet(wb, name) {
+        .Some(i) => .Some(wb.sheets[i].clone())
+        .None => .None
+    }
+}
+
+fn l_required_missing(wb: Workbook) -> str {
+    let names: [str; 5] = ["categories", "products", "sales", "sale_items", "settings"]
+    let out = ""
+    for i in 0..5 {
+        match find_sheet(wb, names[i]) {
+            .Some(_) => {}
+            .None => {
+                if out.len() > 0u64 { out.push(", ") }
+                out.push(names[i])
+            }
+        }
+    }
+    out
+}
+
+fn l_setting_value(row: LRow) -> LVal {
+    let value = l_cell_of(row.clone(), "value")
+    let typ = l_ascii_lower(l_string_value(l_cell_of(row, "type"), "string"))
+    if typ == "number" {
+        return l_num(l_number_value(value, 0.0))
+    }
+    if typ == "boolean" {
+        return l_bool(l_is_truthy(value))
+    }
+    if typ == "json" {
+        if value.kind == 1u8 {
+            let parsed = std.json.Value.parse(value.text) catch {
+                std.json.Bad { .. } => return l_text(value.text.clone())
+            }
+            if parsed.is_number() {
+                return l_num(parsed.as_f64() ?? 0.0)
+            }
+            if parsed.is_bool() {
+                return l_bool(parsed.as_bool() ?? false)
+            }
+            match parsed.as_str() {
+                .Some(s) => return l_text(s)
+                .None => {}
+            }
+            return l_text(parsed.encode())
+        }
+        if value.kind == 2u8 { return l_num(value.num) }
+        if value.kind == 3u8 { return l_bool(value.num != 0.0) }
+        return l_text(l_string_value(value, ""))
+    }
+    l_text(l_string_value(value, ""))
+}
+
+fn l_find_sub(hay: str, needle: str) -> i64 {
+    let n = hay.len()
+    let m = needle.len()
+    if m == 0u64 || m > n { return -1 }
+    let i: u64 = 0u64
+    while i + m <= n {
+        let ok = true
+        let j: u64 = 0u64
+        while j < m {
+            if hay.byte(i + j) != needle.byte(j) {
+                ok = false
+                break
+            }
+            j += 1u64
+        }
+        if ok { return i.to_i64() }
+        i += 1u64
+    }
+    -1
+}
+
+fn l_find_val(vals: Vec<LVal>, keys: Vec<str>, key: str) -> LVal {
+    for i in 0..keys.len() {
+        if keys[i] == key { return vals[i].clone() }
+    }
+    l_missing()
+}
+
+fn l_expense_payment(c: Cell) -> str {
+    let raw = l_ascii_lower(l_string_value(c, "cash").trim())
+    let nbuf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    let n = raw.len()
+    while i < n {
+        let b = raw.byte(i)
+        let is_sep = b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 95u8 || b == 45u8
+        if !is_sep { nbuf.push_byte(b) }
+        i += 1u64
+    }
+    let norm = nbuf.into_str_lossy()
+    let mapped = if norm == "transfer" || norm == "banktransfer" {
+        "bank"
+    } else if norm == "cheque" {
+        "check"
+    } else {
+        norm.clone()
+    }
+    if mapped == "cash" || mapped == "card" || mapped == "bank" || mapped == "check" || mapped == "other" {
+        return mapped
+    }
+    "other"
+}
+
+fn l_canceled_at(row: LRow, now: i64) -> Option<str> {
+    if !l_is_truthy(l_cell_of(row.clone(), "is_returned")) { return .None }
+    let note = l_string_value(l_cell_of(row.clone(), "notes"), "")
+    let lower = l_ascii_lower(note)
+    let idx = l_find_sub(lower, "canceled:")
+    if idx >= 0 {
+        let start = idx.to_u64() + 9u64
+        if start < note.len() {
+            let rest = note[start..note.len()].trim()
+            match l_iso_date_val(text_cell(rest), now) {
+                .Some(v) => return .Some(v)
+                .None => {}
+            }
+        }
+    }
+    let upd = l_cell_of(row, "updated_at")
+    match l_iso_date_val(upd, now) {
+        .Some(v) => .Some(v)
+        .None => .Some(to_iso_ms(now))
+    }
+}
+
+fn l_map_num_get(totals: Vec<(f64, f64)>, key: f64) -> f64 {
+    for i in 0..totals.len() {
+        if totals[i].0 == key { return totals[i].1 }
+    }
+    0.0
+}
+
+fn l_map_num_add(mut totals: Vec<(f64, f64)>, key: f64, add: f64) {
+    for i in 0..totals.len() {
+        if totals[i].0 == key {
+            totals[i].1 = totals[i].1 + add
+            return
+        }
+    }
+    totals.push((key, add))
+}
+
+fn l_map_str_get(entries: Vec<(f64, str)>, key: f64, fallback: str) -> str {
+    for i in 0..entries.len() {
+        if entries[i].0 == key { return entries[i].1.clone() }
+    }
+    fallback.clone()
+}
+
+fn l_push_key(mut out: str, first: bool, key: str) {
+    if !first { out.push(",") }
+    out.push(json_str(key))
+    out.push(":")
+}
+
+fn l_push_opt_f64(mut out: str, v: Option<f64>) {
+    push_json_opt_f64(mut out, v)
+}
+
+fn l_push_opt_str(mut out: str, v: Option<str>) {
+    push_json_opt_str(mut out, v)
+}
+
+fn l_push_id(mut out: str, c: Cell) {
+    l_push_opt_f64(mut out, l_nullable_number(c))
+}
+
+fn l_push_nullable_str(mut out: str, c: Cell) {
+    l_push_opt_str(mut out, l_nullable_string(c))
+}
+
+fn l_push_str(mut out: str, s: str) {
+    out.push(json_str(s))
+}
+
+fn l_alt_cell(row: LRow, primary: str, secondary: str) -> Cell {
+    let p = l_cell_of(row.clone(), primary)
+    if p.kind == 0u8 { return l_cell_of(row, secondary) }
+    p
+}
+
+fn l_payment_method(c: Cell, receipt: str) -> str fails { ApiError } {
+    let method = l_ascii_lower(l_string_value(c, "cash"))
+    if method == "cash" || method == "card" || method == "split" {
+        return method
+    }
+    fail err_500("Unsupported legacy payment method \"${method}\" for sale ${receipt} (expected cash, card or split)")
+}
+
+fn l_append_categories(mut out: str, rows: Vec<LRow>, now: i64) {
+    out.push("\"categories\":[")
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        let row = rows[i].clone()
+        out.push("{")
+        l_push_key(mut out, true, "id")
+        l_push_id(mut out, l_cell_of(row.clone(), "id"))
+        l_push_key(mut out, false, "name")
+        l_push_str(mut out, l_string_value(l_cell_of(row.clone(), "name"), ""))
+        l_push_key(mut out, false, "description")
+        l_push_nullable_str(mut out, l_cell_of(row.clone(), "description"))
+        l_push_key(mut out, false, "created_at")
+        l_push_str(mut out, l_iso_date(l_cell_of(row, "created_at"), now))
+        out.push("}")
+    }
+    out.push("]")
+}
+
+fn l_append_suppliers(mut out: str, rows: Vec<LRow>, now: i64) {
+    out.push("\"suppliers\":[")
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        let row = rows[i].clone()
+        out.push("{")
+        l_push_key(mut out, true, "id")
+        l_push_id(mut out, l_cell_of(row.clone(), "id"))
+        l_push_key(mut out, false, "company_name")
+        l_push_str(mut out, l_string_value(l_cell_of(row.clone(), "company_name"), ""))
+        l_push_key(mut out, false, "contact_person")
+        l_push_nullable_str(mut out, l_cell_of(row.clone(), "contact_person"))
+        l_push_key(mut out, false, "phone")
+        l_push_nullable_str(mut out, l_cell_of(row.clone(), "phone"))
+        l_push_key(mut out, false, "email")
+        l_push_nullable_str(mut out, l_cell_of(row.clone(), "email"))
+        l_push_key(mut out, false, "address")
+        l_push_nullable_str(mut out, l_cell_of(row.clone(), "address"))
+        l_push_key(mut out, false, "created_at")
+        l_push_str(mut out, l_iso_date(l_cell_of(row.clone(), "created_at"), now))
+        l_push_key(mut out, false, "updated_at")
+        l_push_str(mut out, l_iso_date(l_alt_cell(row, "updated_at", "created_at"), now))
+        out.push("}")
+    }
+    out.push("]")
+}
+
+fn l_append_products(mut out: str, rows: Vec<LRow>, now: i64) {
+    out.push("\"products\":[")
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        let row = rows[i].clone()
+        out.push("{")
+        l_push_key(mut out, true, "id")
+        l_push_id(mut out, l_cell_of(row.clone(), "id"))
+        l_push_key(mut out, false, "name")
+        l_push_str(mut out, l_string_value(l_cell_of(row.clone(), "name"), ""))
+        l_push_key(mut out, false, "barcode")
+        l_push_nullable_str(mut out, l_cell_of(row.clone(), "barcode"))
+        l_push_key(mut out, false, "category_id")
+        l_push_id(mut out, l_cell_of(row.clone(), "category_id"))
+        l_push_key(mut out, false, "unit")
+        l_push_str(mut out, l_string_value(l_cell_of(row.clone(), "unit"), "pcs"))
+        l_push_key(mut out, false, "selling_price")
+        push_json_f64(mut out, l_number_value(l_cell_of(row.clone(), "selling_price"), 0.0))
+        l_push_key(mut out, false, "cost_price")
+        push_json_f64(mut out, l_number_value(l_cell_of(row.clone(), "cost_price"), 0.0))
+        l_push_key(mut out, false, "stock_qty")
+        push_json_f64(mut out, l_number_value(l_cell_of(row.clone(), "stock_quantity"), 0.0))
+        l_push_key(mut out, false, "min_stock")
+        push_json_f64(mut out, l_number_value(l_cell_of(row.clone(), "min_stock_threshold"), 5.0))
+        l_push_key(mut out, false, "supplier_id")
+        l_push_id(mut out, l_cell_of(row.clone(), "supplier_id"))
+        l_push_key(mut out, false, "description")
+        l_push_nullable_str(mut out, l_cell_of(row.clone(), "description"))
+        l_push_key(mut out, false, "archived_at")
+        if l_is_truthy(l_cell_of(row.clone(), "is_deleted")) {
+            let arch = l_alt_cell(row.clone(), "deleted_at", "updated_at")
+            l_push_str(mut out, l_iso_date(arch, now))
+        } else {
+            out.push("null")
+        }
+        l_push_key(mut out, false, "created_at")
+        l_push_str(mut out, l_iso_date(l_cell_of(row.clone(), "created_at"), now))
+        l_push_key(mut out, false, "updated_at")
+        l_push_str(mut out, l_iso_date(l_alt_cell(row, "updated_at", "created_at"), now))
+        out.push("}")
+    }
+    out.push("]")
+}
+
+fn l_append_sales(mut out: str, rows: Vec<LRow>, now: i64) -> bool fails { ApiError } {
+    out.push("\"sales\":[")
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        let row = rows[i].clone()
+        let receipt_cell = l_cell_of(row.clone(), "receipt_number")
+        let id_cell = l_cell_of(row.clone(), "id")
+        let id_label = l_string_value(id_cell, "?")
+        let receipt_fallback = "RESTORED-${id_label}"
+        let receipt = l_string_value(receipt_cell, receipt_fallback)
+        let pay = l_payment_method(l_cell_of(row.clone(), "payment_method"), receipt.clone())?
+        out.push("{")
+        l_push_key(mut out, true, "id")
+        l_push_id(mut out, l_cell_of(row.clone(), "id"))
+        l_push_key(mut out, false, "receipt_no")
+        l_push_str(mut out, receipt.clone())
+        l_push_key(mut out, false, "created_at")
+        l_push_str(mut out, l_iso_date(l_cell_of(row.clone(), "created_at"), now))
+        l_push_key(mut out, false, "subtotal")
+        push_json_f64(mut out, l_number_value(l_cell_of(row.clone(), "subtotal"), 0.0))
+        l_push_key(mut out, false, "discount")
+        push_json_f64(mut out, l_number_value(l_cell_of(row.clone(), "discount_amount"), 0.0))
+        l_push_key(mut out, false, "total")
+        push_json_f64(mut out, l_number_value(l_cell_of(row.clone(), "total_amount"), 0.0))
+        l_push_key(mut out, false, "payment_method")
+        l_push_str(mut out, pay)
+        l_push_key(mut out, false, "cash_amount")
+        l_push_opt_f64(mut out, l_nullable_number(l_cell_of(row.clone(), "cash_amount")))
+        l_push_key(mut out, false, "card_amount")
+        l_push_opt_f64(mut out, l_nullable_number(l_cell_of(row.clone(), "card_amount")))
+        l_push_key(mut out, false, "change_amount")
+        push_json_f64(mut out, l_number_value(l_cell_of(row.clone(), "change_amount"), 0.0))
+        l_push_key(mut out, false, "status")
+        if l_is_truthy(l_cell_of(row.clone(), "is_returned")) {
+            l_push_str(mut out, "canceled")
+        } else {
+            l_push_str(mut out, "completed")
+        }
+        l_push_key(mut out, false, "canceled_at")
+        l_push_opt_str(mut out, l_canceled_at(row, now))
+        out.push("}")
+    }
+    out.push("]")
+    true
+}
+
+fn l_append_items(mut out: str, rows: Vec<LRow>, units: Vec<(f64, str)>) {
+    out.push("\"sale_items\":[")
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        let row = rows[i].clone()
+        let pid_cell = l_cell_of(row.clone(), "product_id")
+        let unit = l_map_str_get(units.clone(), l_number_value(pid_cell.clone(), 0.0), "pcs")
+        out.push("{")
+        l_push_key(mut out, true, "id")
+        l_push_id(mut out, l_cell_of(row.clone(), "id"))
+        l_push_key(mut out, false, "sale_id")
+        l_push_id(mut out, l_cell_of(row.clone(), "sale_id"))
+        l_push_key(mut out, false, "product_id")
+        l_push_id(mut out, pid_cell)
+        l_push_key(mut out, false, "product_name")
+        l_push_str(mut out, l_string_value(l_cell_of(row.clone(), "product_name"), ""))
+        l_push_key(mut out, false, "unit")
+        l_push_str(mut out, unit)
+        l_push_key(mut out, false, "qty")
+        push_json_f64(mut out, l_number_value(l_cell_of(row.clone(), "quantity"), 0.0))
+        l_push_key(mut out, false, "unit_price")
+        push_json_f64(mut out, l_number_value(l_cell_of(row.clone(), "unit_price"), 0.0))
+        l_push_key(mut out, false, "unit_cost")
+        push_json_f64(mut out, l_number_value(l_cell_of(row.clone(), "historical_cost_price"), 0.0))
+        l_push_key(mut out, false, "line_total")
+        push_json_f64(mut out, l_number_value(l_cell_of(row, "total_price"), 0.0))
+        out.push("}")
+    }
+    out.push("]")
+}
+
+fn l_append_expense_categories(mut out: str, rows: Vec<LRow>, now: i64) {
+    out.push("\"expense_categories\":[")
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        let row = rows[i].clone()
+        out.push("{")
+        l_push_key(mut out, true, "id")
+        l_push_id(mut out, l_cell_of(row.clone(), "id"))
+        l_push_key(mut out, false, "name")
+        l_push_str(mut out, l_string_value(l_cell_of(row.clone(), "name"), ""))
+        l_push_key(mut out, false, "description")
+        l_push_nullable_str(mut out, l_cell_of(row.clone(), "description"))
+        l_push_key(mut out, false, "created_at")
+        l_push_str(mut out, l_iso_date(l_cell_of(row, "created_at"), now))
+        out.push("}")
+    }
+    out.push("]")
+}
+
+fn l_append_expenses(mut out: str, rows: Vec<LRow>, now: i64) {
+    out.push("\"expenses\":[")
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        let row = rows[i].clone()
+        out.push("{")
+        l_push_key(mut out, true, "id")
+        l_push_id(mut out, l_cell_of(row.clone(), "id"))
+        l_push_key(mut out, false, "date")
+        l_push_str(mut out, l_iso_date(l_cell_of(row.clone(), "expense_date"), now))
+        l_push_key(mut out, false, "amount")
+        push_json_f64(mut out, l_number_value(l_cell_of(row.clone(), "amount"), 0.0))
+        l_push_key(mut out, false, "description")
+        l_push_str(mut out, l_string_value(l_cell_of(row.clone(), "description"), ""))
+        l_push_key(mut out, false, "category_id")
+        l_push_id(mut out, l_cell_of(row.clone(), "category_id"))
+        l_push_key(mut out, false, "payment_method")
+        l_push_str(mut out, l_expense_payment(l_cell_of(row.clone(), "payment_method")))
+        l_push_key(mut out, false, "recipient")
+        l_push_nullable_str(mut out, l_cell_of(row.clone(), "recipient"))
+        l_push_key(mut out, false, "reference")
+        l_push_nullable_str(mut out, l_cell_of(row.clone(), "reference_number"))
+        l_push_key(mut out, false, "notes")
+        l_push_nullable_str(mut out, l_cell_of(row.clone(), "notes"))
+        l_push_key(mut out, false, "created_at")
+        l_push_str(mut out, l_iso_date(l_cell_of(row.clone(), "created_at"), now))
+        l_push_key(mut out, false, "updated_at")
+        l_push_str(mut out, l_iso_date(l_alt_cell(row, "updated_at", "created_at"), now))
+        out.push("}")
+    }
+    out.push("]")
+}
+
+fn l_reason_joined(row: LRow) -> str {
+    let a = l_nullable_string(l_cell_of(row.clone(), "reason"))
+    let b = l_nullable_string(l_cell_of(row, "reference"))
+    match a {
+        .Some(x) => match b {
+            .Some(y) => "${x} | ${y}"
+            .None => x
+        }
+        .None => match b {
+            .Some(y) => y
+            .None => "".clone()
+        }
+    }
+}
+
+fn l_append_adjustments(
+    mut out: str,
+    adjustment_rows: Vec<LRow>,
+    price_rows: Vec<LRow>,
+    product_rows: Vec<LRow>,
+    now: i64,
+    price_id_base: i64,
+    baseline_id_base: i64,
+    totals: Vec<(f64, f64)>,
+) {
+    out.push("\"stock_adjustments\":[")
+    let first = true
+    for i in 0..adjustment_rows.len() {
+        let row = adjustment_rows[i].clone()
+        if !first { out.push(",") }
+        first = false
+        out.push("{")
+        l_push_key(mut out, true, "id")
+        l_push_id(mut out, l_cell_of(row.clone(), "id"))
+        l_push_key(mut out, false, "product_id")
+        l_push_id(mut out, l_cell_of(row.clone(), "product_id"))
+        l_push_key(mut out, false, "qty_change")
+        push_json_f64(mut out, l_number_value(l_cell_of(row.clone(), "quantity_change"), 0.0))
+        l_push_key(mut out, false, "type")
+        l_push_str(mut out, l_string_value(l_cell_of(row.clone(), "adjustment_type"), ""))
+        l_push_key(mut out, false, "reason")
+        l_push_str(mut out, l_reason_joined(row.clone()))
+        l_push_key(mut out, false, "cost_price")
+        out.push("null")
+        l_push_key(mut out, false, "selling_price")
+        out.push("null")
+        l_push_key(mut out, false, "created_at")
+        l_push_str(mut out, l_iso_date(l_cell_of(row, "created_at"), now))
+        out.push("}")
+    }
+    for i in 0..price_rows.len() {
+        let row = price_rows[i].clone()
+        if !first { out.push(",") }
+        first = false
+        out.push("{")
+        l_push_key(mut out, true, "id")
+        let source_id = l_nullable_number(l_cell_of(row.clone(), "id"))
+        match source_id {
+            .Some(sid) => {
+                if sid > 0.0 {
+                    push_json_f64(mut out, price_id_base.to_f64() + sid)
+                } else {
+                    out.push("null")
+                }
+            }
+            .None => out.push("null")
+        }
+        l_push_key(mut out, false, "product_id")
+        l_push_id(mut out, l_cell_of(row.clone(), "product_id"))
+        l_push_key(mut out, false, "qty_change")
+        out.push("0")
+        l_push_key(mut out, false, "type")
+        let ctype = l_string_value(l_cell_of(row.clone(), "change_type"), "change")
+        l_push_str(mut out, "price_${ctype}")
+        l_push_key(mut out, false, "reason")
+        l_push_str(mut out, l_string_value(l_cell_of(row.clone(), "reason"), "Legacy price history"))
+        l_push_key(mut out, false, "cost_price")
+        l_push_opt_f64(mut out, l_nullable_number(l_cell_of(row.clone(), "cost_price")))
+        l_push_key(mut out, false, "selling_price")
+        l_push_opt_f64(mut out, l_nullable_number(l_cell_of(row.clone(), "selling_price")))
+        l_push_key(mut out, false, "created_at")
+        l_push_str(mut out, l_iso_date(l_cell_of(row, "created_at"), now))
+        out.push("}")
+    }
+    for i in 0..product_rows.len() {
+        let row = product_rows[i].clone()
+        if !first { out.push(",") }
+        first = false
+        let pid_num = l_number_value(l_cell_of(row.clone(), "id"), 0.0)
+        let stock = l_number_value(l_cell_of(row.clone(), "stock_quantity"), 0.0)
+        let moved = l_map_num_get(totals.clone(), pid_num)
+        out.push("{")
+        l_push_key(mut out, true, "id")
+        out.push("${baseline_id_base + i.to_i64() + 1i64}")
+        l_push_key(mut out, false, "product_id")
+        l_push_id(mut out, l_cell_of(row.clone(), "id"))
+        l_push_key(mut out, false, "qty_change")
+        push_json_f64(mut out, stock - moved)
+        l_push_key(mut out, false, "type")
+        l_push_str(mut out, "initial")
+        l_push_key(mut out, false, "reason")
+        l_push_str(mut out, "Initial imported stock")
+        l_push_key(mut out, false, "cost_price")
+        l_push_opt_f64(mut out, l_nullable_number(l_cell_of(row.clone(), "cost_price")))
+        l_push_key(mut out, false, "selling_price")
+        l_push_opt_f64(mut out, l_nullable_number(l_cell_of(row.clone(), "selling_price")))
+        l_push_key(mut out, false, "created_at")
+        l_push_str(mut out, l_iso_date(l_cell_of(row, "created_at"), now))
+        out.push("}")
+    }
+    out.push("]")
+}
+
+fn l_legacy_settings_json(rows: Vec<LRow>) -> str {
+    let keys: Vec<str> = []
+    let vals: Vec<LVal> = []
+    for i in 0..rows.len() {
+        let row = rows[i].clone()
+        keys.push(l_ascii_lower(l_string_value(l_cell_of(row.clone(), "key"), "")))
+        vals.push(l_setting_value(row))
+    }
+    let cur_raw = l_ascii_upper(l_string_val(l_find_val(vals.clone(), keys.clone(), "currency"), ""))
+    let currency = if cur_raw == "USD" || cur_raw == "EUR" || cur_raw == "GBP" || cur_raw == "TRY" {
+        cur_raw
+    } else {
+        "USD".clone()
+    }
+    let df_raw = l_ascii_lower(l_string_val(l_find_val(vals.clone(), keys.clone(), "date_format"), ""))
+    let date_format = if df_raw == "dd/mm/yyyy" {
+        "DD/MM/YYYY"
+    } else if df_raw == "yyyy-mm-dd" {
+        "YYYY-MM-DD"
+    } else if df_raw == "mm/dd/yyyy" {
+        "MM/DD/YYYY"
+    } else {
+        "MM/DD/YYYY"
+    }
+    let lang_v = l_find_val(vals.clone(), keys.clone(), "language")
+    let language = if lang_v.kind == 1u8 && lang_v.s == "tr" { "tr" } else { "en" }
+    let low_stock = l_boolean_val(l_find_val(vals.clone(), keys.clone(), "enable_notifications"), true)
+    let fee = l_number_val(l_find_val(vals.clone(), keys.clone(), "credit_card_vendor_fee"), 0.68)
+    let biz_name = l_string_val(l_find_val(vals.clone(), keys.clone(), "business_name"), "")
+    let biz_addr = l_string_val(l_find_val(vals.clone(), keys.clone(), "business_address"), "")
+    let biz_phone = l_string_val(l_find_val(vals.clone(), keys.clone(), "business_phone"), "")
+    let biz_email = l_string_val(l_find_val(vals.clone(), keys.clone(), "business_email"), "")
+    let biz_tax = l_string_val(l_find_val(vals.clone(), keys.clone(), "tax_id"), "")
+    let r_header = l_string_val(l_find_val(vals.clone(), keys.clone(), "receipt_header"), "")
+    let footer_v = l_find_val(vals.clone(), keys.clone(), "receipt_footer")
+    let r_footer = if footer_v.kind == 0u8 {
+        "Thank you for your purchase!".clone()
+    } else {
+        l_string_val(footer_v, "Thank you for your purchase!")
+    }
+    let show_logo = l_boolean_val(l_find_val(vals.clone(), keys.clone(), "show_logo"), false)
+
+    let out = "{\"general\":{\"language\":${json_str(language)},\"currency\":${json_str(currency)},\"dateFormat\":${json_str(date_format)},\"lowStockNotifications\":${low_stock},\"cardFeePercent\":"
+    push_json_f64(mut out, fee)
+    out.push(",\"scheduledBackup\":false,\"scheduledBackupLastAt\":null,\"backupDir\":\"\",\"networkAccess\":false,\"autoStartOnLogin\":false}")
+    out.push(",\"business\":{\"name\":${json_str(biz_name)},\"address\":${json_str(biz_addr)},\"phone\":${json_str(biz_phone)},\"email\":${json_str(biz_email)},\"taxId\":${json_str(biz_tax)}}")
+    out.push(",\"receipt\":{\"header\":${json_str(r_header)},\"footer\":${json_str(r_footer)},\"showLogo\":${show_logo}}}")
+    out
+}
+
+pub fn legacy_workbook_to_backup(wb: Workbook, now: i64) -> str fails { ApiError } {
+    let missing = l_required_missing(wb.clone())
+    if missing.len() > 0u64 {
+        fail err_500("Legacy Excel file is missing sheets: ${missing}")
+    }
+    let category_rows = l_rows(l_sheet(wb.clone(), "categories"))
+    let supplier_rows = l_rows(l_sheet(wb.clone(), "suppliers"))
+    let product_rows = l_rows(l_sheet(wb.clone(), "products"))
+    let sales_rows = l_rows(l_sheet(wb.clone(), "sales"))
+    let item_rows = l_rows(l_sheet(wb.clone(), "sale_items"))
+    let expense_category_rows = l_rows(l_sheet(wb.clone(), "expense_categories"))
+    let expense_rows = l_rows(l_sheet(wb.clone(), "expenses"))
+    let adjustment_rows = l_rows(l_sheet(wb.clone(), "stock_adjustments"))
+    let price_rows = l_rows(l_sheet(wb.clone(), "product_price_history"))
+    let settings_rows = l_rows(l_sheet(wb.clone(), "settings"))
+
+    let units: Vec<(f64, str)> = []
+    for i in 0..product_rows.len() {
+        let row = product_rows[i].clone()
+        units.push((
+            l_number_value(l_cell_of(row.clone(), "id"), 0.0),
+            l_string_value(l_cell_of(row, "unit"), "pcs"),
+        ))
+    }
+    let totals: Vec<(f64, f64)> = []
+    for i in 0..adjustment_rows.len() {
+        let row = adjustment_rows[i].clone()
+        match l_nullable_number(l_cell_of(row.clone(), "product_id")) {
+            .Some(pid) => {
+                let qty = l_number_value(l_cell_of(row, "quantity_change"), 0.0)
+                l_map_num_add(mut totals, pid, qty)
+            }
+            .None => {}
+        }
+    }
+
+    let explicit_adj = 0i64
+    let max_adj = 0i64
+    for i in 0..adjustment_rows.len() {
+        let row = adjustment_rows[i].clone()
+        match l_nullable_number(l_cell_of(row, "id")) {
+            .Some(v) => {
+                if is_finite_f64(v) && v > 0.0 {
+                    explicit_adj += 1i64
+                    let iv = v.to_i64()
+                    if iv > max_adj { max_adj = iv }
+                }
+            }
+            .None => {}
+        }
+    }
+    let explicit_price = 0i64
+    let max_price = 0i64
+    for i in 0..price_rows.len() {
+        let row = price_rows[i].clone()
+        match l_nullable_number(l_cell_of(row, "id")) {
+            .Some(v) => {
+                if is_finite_f64(v) && v > 0.0 {
+                    explicit_price += 1i64
+                    let iv = v.to_i64()
+                    if iv > max_price { max_price = iv }
+                }
+            }
+            .None => {}
+        }
+    }
+    let null_adjustments = adjustment_rows.len().to_i64() - explicit_adj
+    let null_prices = price_rows.len().to_i64() - explicit_price
+    let price_id_base = max_adj + null_adjustments
+    let baseline_id_base = price_id_base + max_price + null_prices
+
+    let out = "{\"app\":\"inventory-pro\",\"version\":3,\"exportedAt\":"
+    l_push_str(mut out, to_iso_ms(now))
+    out.push(",\"settings\":")
+    out.push(l_legacy_settings_json(settings_rows))
+    out.push(",")
+    l_append_categories(mut out, category_rows, now)
+    out.push(",")
+    l_append_suppliers(mut out, supplier_rows, now)
+    out.push(",")
+    l_append_products(mut out, product_rows.clone(), now)
+    out.push(",")
+    let _ = l_append_sales(mut out, sales_rows, now)?
+    out.push(",")
+    l_append_items(mut out, item_rows, units)
+    out.push(",")
+    l_append_expense_categories(mut out, expense_category_rows, now)
+    out.push(",")
+    l_append_expenses(mut out, expense_rows, now)
+    out.push(",")
+    l_append_adjustments(
+        mut out,
+        adjustment_rows,
+        price_rows,
+        product_rows,
+        now,
+        price_id_base,
+        baseline_id_base,
+        totals,
+    )
+    out.push("}")
+    out
+}
+
+pub fn read_legacy_backup(mut db: bsqlite.Database, path: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let raw = std.sys.Fs.read(path) catch {
+        err => fail err_500("Could not read Excel file")
+    }
+    let wb = parse_xlsx(raw.view_of())?
+    let backup = legacy_workbook_to_backup(wb, now_ns())?
+    replace_all_json(mut db, backup)?
+}

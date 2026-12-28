@@ -1,0 +1,503 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  JSON backups (schema v3): export, import/replace, reset,
+//  backup folder resolution and text file helpers.
+// ============================================================
+
+pub const BACKUP_VERSION: i64 = 3
+
+// ---------------- JSON dumping ----------------
+
+fn push_cell_json(mut out: str, rs: bsqlite.RowSet, r: u64, c: u64) {
+    match rs.cell(r, c) {
+        .Some(v) => match v {
+            .Null => out.push("null")
+            .Int(n) => push_json_int(mut out, n)
+            .Real(f) => push_json_f64(mut out, f)
+            .Text(bytes) => {
+                let s = std.text.from_utf8_slice(bytes.view_of()) catch {
+                    err => ""
+                }
+                out.push(json_str(s))
+            }
+            .Blob(_) => out.push("null")
+        }
+        .None => out.push("null")
+    }
+}
+
+fn push_table_json(mut out: str, mut db: bsqlite.Database, sql: str, cols: [str]) needs { std.sys.Fs } fails { ApiError } {
+    let rows = db.query(sql) catch {
+        e => fail err_500(bsqlite.error_text(e))
+    }
+    out.push("[")
+    for r in 0..rows.len() {
+        if r > 0 { out.push(",") }
+        out.push("{")
+        for c in 0..cols.len() {
+            if c > 0 { out.push(",") }
+            out.push(json_str(cols[c]))
+            out.push(":")
+            push_cell_json(mut out, rows, r, c)
+        }
+        out.push("}")
+    }
+    out.push("]")
+}
+
+pub fn collect_backup_json(mut db: bsqlite.Database) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let settings_text = read_settings_json_value(mut db)?
+    let out = "{\"app\":\"inventory-pro\",\"version\":${BACKUP_VERSION},\"exportedAt\":"
+    out.push(json_str(to_iso_ms(now_ns())))
+    out.push(",\"settings\":")
+    out.push(settings_text)
+    out.push(",\"categories\":")
+    push_table_json(mut out, mut db, "SELECT id, name, description, created_at FROM categories ORDER BY id", ["id", "name", "description", "created_at"])?
+    out.push(",\"suppliers\":")
+    push_table_json(mut out, mut db, "SELECT id, company_name, contact_person, phone, email, address, created_at, updated_at FROM suppliers ORDER BY id", ["id", "company_name", "contact_person", "phone", "email", "address", "created_at", "updated_at"])?
+    out.push(",\"products\":")
+    push_table_json(mut out, mut db, "SELECT id, name, barcode, category_id, unit, selling_price, cost_price, stock_qty, min_stock, supplier_id, description, archived_at, created_at, updated_at FROM products ORDER BY id", ["id", "name", "barcode", "category_id", "unit", "selling_price", "cost_price", "stock_qty", "min_stock", "supplier_id", "description", "archived_at", "created_at", "updated_at"])?
+    out.push(",\"sales\":")
+    push_table_json(mut out, mut db, "SELECT id, receipt_no, created_at, subtotal, discount, total, payment_method, cash_amount, card_amount, change_amount, status, canceled_at FROM sales ORDER BY id", ["id", "receipt_no", "created_at", "subtotal", "discount", "total", "payment_method", "cash_amount", "card_amount", "change_amount", "status", "canceled_at"])?
+    out.push(",\"sale_items\":")
+    push_table_json(mut out, mut db, "SELECT id, sale_id, product_id, product_name, unit, qty, unit_price, unit_cost, line_total FROM sale_items ORDER BY id", ["id", "sale_id", "product_id", "product_name", "unit", "qty", "unit_price", "unit_cost", "line_total"])?
+    out.push(",\"expense_categories\":")
+    push_table_json(mut out, mut db, "SELECT id, name, description, created_at FROM expense_categories ORDER BY id", ["id", "name", "description", "created_at"])?
+    out.push(",\"expenses\":")
+    push_table_json(mut out, mut db, "SELECT id, date, amount, description, category_id, payment_method, recipient, reference, notes, created_at, updated_at FROM expenses ORDER BY id", ["id", "date", "amount", "description", "category_id", "payment_method", "recipient", "reference", "notes", "created_at", "updated_at"])?
+    out.push(",\"stock_adjustments\":")
+    push_table_json(mut out, mut db, "SELECT id, product_id, qty_change, type, reason, cost_price, selling_price, created_at FROM stock_adjustments ORDER BY id", ["id", "product_id", "qty_change", "type", "reason", "cost_price", "selling_price", "created_at"])?
+    out.push("}")
+    out
+}
+
+// ---------------- SQL literal helpers ----------------
+
+fn sql_text(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_byte(39u8)
+    let n = s.len()
+    for i in 0..n {
+        let b = s.byte(i)
+        if b == 39u8 {
+            out.push_bytes(std.bytes.of_str("''").view_of())
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte(39u8)
+    out.into_str_lossy()
+}
+
+fn j_num(v: std.json.Value) -> Option<f64> {
+    if v.is_number() {
+        match v.as_f64() {
+            .Some(f) => if is_finite_f64(f) { .Some(f) } else { .None }
+            .None => .None
+        }
+    } else {
+        .None
+    }
+}
+
+fn lit_str(v: std.json.Value, fb: str) -> str {
+    match v.as_str() {
+        .Some(s) => sql_text(s)
+        .None => sql_text(fb)
+    }
+}
+
+fn lit_opt_str(v: std.json.Value) -> str {
+    match v.as_str() {
+        .Some(s) => sql_text(s)
+        .None => "NULL"
+    }
+}
+
+fn lit_num(v: std.json.Value, fb: f64) -> str {
+    match j_num(v) {
+        .Some(f) => push_num_str(f)
+        .None => push_num_str(fb)
+    }
+}
+
+fn lit_opt_num(v: std.json.Value) -> str {
+    match j_num(v) {
+        .Some(f) => push_num_str(f)
+        .None => "NULL"
+    }
+}
+
+fn lit_id(v: std.json.Value) -> str {
+    match j_num(v) {
+        .Some(f) => "${f.to_i64()}"
+        .None => "NULL"
+    }
+}
+
+fn pick(row: std.json.Value, snake: str, camel: str) -> std.json.Value {
+    match field_of(row, snake) {
+        .Some(v) => {
+            if !v.is_null() { return v }
+        }
+        .None => {}
+    }
+    match field_of(row, camel) {
+        .Some(c) => c
+        .None => std.json.Value.Null
+    }
+}
+
+fn pick_str(row: std.json.Value, snake: str, camel: str) -> str {
+    lit_opt_str(pick(row, snake, camel))
+}
+
+fn pick_str_fb(row: std.json.Value, snake: str, camel: str, fb: str) -> str {
+    lit_str(pick(row, snake, camel), fb)
+}
+
+fn pick_num(row: std.json.Value, snake: str, camel: str, fb: f64) -> str {
+    lit_num(pick(row, snake, camel), fb)
+}
+
+fn pick_opt_num(row: std.json.Value, snake: str, camel: str) -> str {
+    lit_opt_num(pick(row, snake, camel))
+}
+
+fn pick_id(row: std.json.Value, snake: str, camel: str) -> str {
+    lit_id(pick(row, snake, camel))
+}
+
+fn pick_created(row: std.json.Value, snake: str, camel: str, now: str) -> str {
+    match pick(row, snake, camel).as_str() {
+        .Some(s) => sql_text(s)
+        .None => sql_text(now)
+    }
+}
+
+fn field_or_null(row: std.json.Value, key: str) -> std.json.Value {
+    match field_of(row, key) {
+        .Some(v) => v
+        .None => std.json.Value.Null
+    }
+}
+
+fn id_label(row: std.json.Value) -> str {
+    match j_num(field_or_null(row, "id")) {
+        .Some(f) => "${f.to_i64()}"
+        .None => "?"
+    }
+}
+
+fn insert_sql(table: str, cols: [str], vals: [str]) -> str {
+    let out = "INSERT INTO ${table} ("
+    for i in 0..cols.len() {
+        if i > 0 { out.push(",") }
+        out.push(cols[i])
+    }
+    out.push(") VALUES (")
+    for i in 0..vals.len() {
+        if i > 0 { out.push(",") }
+        out.push(vals[i])
+    }
+    out.push(")")
+    out
+}
+
+fn exec_tx(mut db: bsqlite.Database, sql: str) needs { std.sys.Fs } fails { ApiError } {
+    let _ = db.exec(sql) catch {
+        e => fail err_500(bsqlite.error_text(e))
+    }
+}
+
+// ---------------- Import ----------------
+
+fn read_rows(root: std.json.Value, key: str, required: bool) -> Vec<std.json.Value> fails { ApiError } {
+    let out: Vec<std.json.Value> = []
+    let v = match field_of(root, key) {
+        .None => {
+            if required { fail err_400("Required") }
+            return out
+        }
+        .Some(x) => x
+    }
+    if !v.is_array() {
+        fail err_400("Expected array, received ${json_type_name(v)}")
+    }
+    for i in 0..v.len() {
+        let item = match v.at_view(i) {
+            .Some(x) => x.to_owned()
+            .None => std.json.Value.Null
+        }
+        if !item.is_object() {
+            fail err_400("Expected object, received ${json_type_name(item)}")
+        }
+        out.push(item)
+    }
+    out
+}
+
+fn require_field(root: std.json.Value, key: str) -> std.json.Value fails { ApiError } {
+    match field_of(root, key) {
+        .Some(v) => v
+        .None => fail err_400("Required")
+    }
+}
+
+pub fn replace_all_json(mut db: bsqlite.Database, text: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let root = std.json.Value.parse(text) catch {
+        std.json.Bad { .. } => fail err_400("Invalid JSON backup")
+    }
+    if !root.is_object() {
+        fail err_400("Expected object, received ${json_type_name(root)}")
+    }
+    match require_field(root, "app")?.as_str() {
+        .Some(a) => if a != "inventory-pro" { fail err_400("Invalid literal") }
+        .None => fail err_400("Invalid literal")
+    }
+    let ver = require_field(root, "version")?
+    if !ver.is_number() { fail err_400("Expected number, received ${json_type_name(ver)}") }
+    let exp = require_field(root, "exportedAt")?
+    if !exp.is_str() { fail err_400("Expected string, received ${json_type_name(exp)}") }
+    let settings_obj = match field_of(root, "settings") {
+        .Some(s) => s
+        .None => std.json.Value.Null
+    }
+    let validated = settings_from_import(settings_obj)?
+    let categories = read_rows(root, "categories", true)?
+    let suppliers = read_rows(root, "suppliers", false)?
+    let products = read_rows(root, "products", true)?
+    let sales = read_rows(root, "sales", false)?
+    let items = read_rows(root, "sale_items", false)?
+    let exp_cats = read_rows(root, "expense_categories", false)?
+    let expenses = read_rows(root, "expenses", false)?
+    let adjustments = read_rows(root, "stock_adjustments", false)?
+
+    let _ = db.exec("BEGIN IMMEDIATE") catch { e => fail err_500(bsqlite.error_text(e)) }
+    let tx_ok = false
+    defer {
+        if !tx_ok {
+            let _ = db.exec("ROLLBACK") catch { err => bsqlite.Outcome { rows: 0, plan: .NoTable, peak_rows: 0 } }
+        }
+    }
+    exec_tx(mut db, "DELETE FROM stock_adjustments")?
+    exec_tx(mut db, "DELETE FROM sale_items")?
+    exec_tx(mut db, "DELETE FROM sales")?
+    exec_tx(mut db, "DELETE FROM expenses")?
+    exec_tx(mut db, "DELETE FROM expense_categories")?
+    exec_tx(mut db, "DELETE FROM products")?
+    exec_tx(mut db, "DELETE FROM suppliers")?
+    exec_tx(mut db, "DELETE FROM categories")?
+    exec_tx(mut db, "DELETE FROM settings")?
+
+    let now = to_iso_ms(now_ns())
+    let sections: [str; 3] = [general_section_json(validated), business_section_json(validated), receipt_section_json(validated)]
+    let sec_keys: [str; 3] = ["general", "business", "receipt"]
+    for i in 0..3 {
+        let sql = insert_sql("settings", ["key", "value", "updated_at"], [sql_text(sec_keys[i]), sql_text(sections[i]), sql_text(now)])
+        exec_tx(mut db, sql)?
+    }
+
+    for i in 0..categories.len() {
+        let c = categories[i]
+        let sql = insert_sql("categories", ["id", "name", "description", "created_at"], [
+            lit_id(field_or_null(c, "id")),
+            lit_str(field_or_null(c, "name"), ""),
+            lit_opt_str(field_or_null(c, "description")),
+            pick_created(c, "created_at", "createdAt", now)
+        ])
+        exec_tx(mut db, sql)?
+    }
+    for i in 0..suppliers.len() {
+        let s = suppliers[i]
+        let sql = insert_sql("suppliers", ["id", "company_name", "contact_person", "phone", "email", "address", "created_at", "updated_at"], [
+            lit_id(field_or_null(s, "id")),
+            pick_str_fb(s, "company_name", "companyName", ""),
+            pick_str(s, "contact_person", "contactPerson"),
+            pick_str(s, "phone", "phone"),
+            pick_str(s, "email", "email"),
+            pick_str(s, "address", "address"),
+            pick_created(s, "created_at", "createdAt", now),
+            pick_created(s, "updated_at", "updatedAt", now)
+        ])
+        exec_tx(mut db, sql)?
+    }
+    let seen = ""
+    for i in 0..products.len() {
+        let p = products[i]
+        let barcode_v = field_or_null(p, "barcode")
+        let code = match barcode_v.as_str() {
+            .Some(s) => s.trim().clone()
+            .None => ""
+        }
+        if code.len() > 0 {
+            let needle = "|${code}|"
+            if std.text.contains(seen, needle) {
+                fail err_500("Duplicate barcode ${code} in backup")
+            }
+            seen.push(needle)
+        }
+        let sql = insert_sql("products", ["id", "name", "barcode", "category_id", "unit", "selling_price", "cost_price", "stock_qty", "min_stock", "supplier_id", "description", "archived_at", "created_at", "updated_at"], [
+            lit_id(field_or_null(p, "id")),
+            lit_str(field_or_null(p, "name"), ""),
+            lit_opt_str(barcode_v),
+            pick_id(p, "category_id", "categoryId"),
+            lit_str(field_or_null(p, "unit"), "pcs"),
+            pick_num(p, "selling_price", "sellingPrice", 0.0),
+            pick_num(p, "cost_price", "costPrice", 0.0),
+            pick_num(p, "stock_qty", "stockQty", 0.0),
+            pick_num(p, "min_stock", "minStock", 5.0),
+            pick_id(p, "supplier_id", "supplierId"),
+            pick_str(p, "description", "description"),
+            pick_str(p, "archived_at", "archivedAt"),
+            pick_created(p, "created_at", "createdAt", now),
+            pick_created(p, "updated_at", "updatedAt", now)
+        ])
+        exec_tx(mut db, sql)?
+    }
+    for i in 0..sales.len() {
+        let s = sales[i]
+        let receipt = match pick(s, "receipt_no", "receiptNo").as_str() {
+            .Some(r) => r
+            .None => "RESTORED-${id_label(s)}"
+        }
+        let created = match pick(s, "created_at", "createdAt").as_str() {
+            .Some(v) => v
+            .None => now
+        }
+        let pay = match pick(s, "payment_method", "paymentMethod").as_str() {
+            .Some(v) => v
+            .None => "cash"
+        }
+        let status = match field_of(s, "status") {
+            .Some(v) => match v.as_str() {
+                .Some(t) => t
+                .None => "completed"
+            }
+            .None => "completed"
+        }
+        let sql = insert_sql("sales", ["id", "receipt_no", "created_at", "subtotal", "discount", "total", "payment_method", "cash_amount", "card_amount", "change_amount", "status", "canceled_at"], [
+            lit_id(field_or_null(s, "id")),
+            sql_text(receipt),
+            sql_text(created),
+            lit_num(field_or_null(s, "subtotal"), 0.0),
+            lit_num(field_or_null(s, "discount"), 0.0),
+            lit_num(field_or_null(s, "total"), 0.0),
+            sql_text(pay),
+            pick_opt_num(s, "cash_amount", "cashAmount"),
+            pick_opt_num(s, "card_amount", "cardAmount"),
+            pick_num(s, "change_amount", "changeAmount", 0.0),
+            sql_text(status),
+            lit_opt_str(pick(s, "canceled_at", "canceledAt"))
+        ])
+        exec_tx(mut db, sql)?
+    }
+    for i in 0..items.len() {
+        let it = items[i]
+        let sql = insert_sql("sale_items", ["id", "sale_id", "product_id", "product_name", "unit", "qty", "unit_price", "unit_cost", "line_total"], [
+            lit_id(field_or_null(it, "id")),
+            pick_id(it, "sale_id", "saleId"),
+            pick_id(it, "product_id", "productId"),
+            pick_str_fb(it, "product_name", "productName", ""),
+            lit_str(field_or_null(it, "unit"), "pcs"),
+            lit_num(field_or_null(it, "qty"), 0.0),
+            pick_num(it, "unit_price", "unitPrice", 0.0),
+            pick_num(it, "unit_cost", "unitCost", 0.0),
+            pick_num(it, "line_total", "lineTotal", 0.0)
+        ])
+        exec_tx(mut db, sql)?
+    }
+    for i in 0..exp_cats.len() {
+        let c = exp_cats[i]
+        let sql = insert_sql("expense_categories", ["id", "name", "description", "created_at"], [
+            lit_id(field_or_null(c, "id")),
+            lit_str(field_or_null(c, "name"), ""),
+            lit_opt_str(field_or_null(c, "description")),
+            pick_created(c, "created_at", "createdAt", now)
+        ])
+        exec_tx(mut db, sql)?
+    }
+    for i in 0..expenses.len() {
+        let e = expenses[i]
+        let sql = insert_sql("expenses", ["id", "date", "amount", "description", "category_id", "payment_method", "recipient", "reference", "notes", "created_at", "updated_at"], [
+            lit_id(field_or_null(e, "id")),
+            lit_str(field_or_null(e, "date"), now),
+            lit_num(field_or_null(e, "amount"), 0.0),
+            lit_str(field_or_null(e, "description"), ""),
+            pick_id(e, "category_id", "categoryId"),
+            pick_str_fb(e, "payment_method", "paymentMethod", "cash"),
+            lit_opt_str(field_or_null(e, "recipient")),
+            lit_opt_str(field_or_null(e, "reference")),
+            lit_opt_str(field_or_null(e, "notes")),
+            pick_created(e, "created_at", "createdAt", now),
+            pick_created(e, "updated_at", "updatedAt", now)
+        ])
+        exec_tx(mut db, sql)?
+    }
+    for i in 0..adjustments.len() {
+        let a = adjustments[i]
+        let sql = insert_sql("stock_adjustments", ["id", "product_id", "qty_change", "type", "reason", "cost_price", "selling_price", "created_at"], [
+            lit_id(field_or_null(a, "id")),
+            pick_id(a, "product_id", "productId"),
+            pick_num(a, "qty_change", "qtyChange", 0.0),
+            lit_str(field_or_null(a, "type"), ""),
+            lit_str(field_or_null(a, "reason"), ""),
+            pick_opt_num(a, "cost_price", "costPrice"),
+            pick_opt_num(a, "selling_price", "sellingPrice"),
+            pick_created(a, "created_at", "createdAt", now)
+        ])
+        exec_tx(mut db, sql)?
+    }
+    exec_tx(mut db, "COMMIT")?
+    tx_ok = true
+    "{\"categories\":${categories.len()},\"products\":${products.len()}}"
+}
+
+pub fn reset_database(mut db: bsqlite.Database) needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    exec_tx(mut db, "DELETE FROM stock_adjustments")?
+    exec_tx(mut db, "DELETE FROM sale_items")?
+    exec_tx(mut db, "DELETE FROM sales")?
+    exec_tx(mut db, "DELETE FROM expenses")?
+    exec_tx(mut db, "DELETE FROM expense_categories")?
+    exec_tx(mut db, "DELETE FROM products")?
+    exec_tx(mut db, "DELETE FROM suppliers")?
+    exec_tx(mut db, "DELETE FROM categories")?
+    exec_tx(mut db, "DELETE FROM settings")?
+    seed_default_settings(mut db)?
+}
+
+// ---------------- Backup folder & files ----------------
+
+pub fn resolve_backup_dir(custom: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let t = custom.trim()
+    let dir = if t.len() > 0 { t.clone() } else { join_path(user_data_dir(), "backups") }
+    let _ = std.sys.Fs.make_dir_all(dir) catch {
+        err => ()
+    }
+    dir
+}
+
+pub fn backup_dir(mut db: bsqlite.Database) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let st = read_settings_state(mut db)?
+    resolve_backup_dir(st.backup_dir)
+}
+
+pub fn backup_dir_info_json(mut db: bsqlite.Database) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let st = read_settings_state(mut db)?
+    let custom = st.backup_dir.trim().clone()
+    let resolved = resolve_backup_dir(custom)
+    "{\"custom\":${json_str(custom)},\"resolved\":${json_str(resolved)}}"
+}
+
+pub fn write_text_file(path: str, text: str) needs { std.sys.Fs } fails { ApiError } {
+    std.sys.Fs.write(path, std.bytes.of_str(text)) catch {
+        err => fail err_500("Could not write file: ${path}")
+    }
+}
+
+pub fn read_text_file(path: str) -> str needs { std.sys.Fs } fails { ApiError } {
+    std.sys.Fs.read_text(path) catch {
+        err => fail err_500("Could not read file: ${path}")
+    }
+}

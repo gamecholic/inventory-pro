@@ -1,0 +1,184 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  Settings validation (Zod-compatible messages), patching
+//  and persistence for settings:get / settings:update.
+// ============================================================
+
+fn v_bool(v: std.json.Value) -> bool fails { ApiError } {
+    match v.as_bool() {
+        .Some(b) => b
+        .None => fail err_400("Expected boolean, received ${json_type_name(v)}")
+    }
+}
+
+fn v_str_len_max(v: std.json.Value, max_len: u64) -> str fails { ApiError } {
+    let s = v_str(v)?
+    if s.len() > max_len {
+        fail err_400("String must contain at most ${max_len} character(s)")
+    }
+    s
+}
+
+fn email_ok(s: str) -> bool {
+    let n = s.len()
+    if n == 0 || n > 254 { return false }
+    let at: i64 = -1
+    for i in 0..n {
+        let b = s.byte(i)
+        if b <= 32u8 || b == 60u8 || b == 62u8 { return false }
+        if b == 64u8 {
+            if at >= 0 { return false }
+            at = i.to_i64()
+        }
+    }
+    if at <= 0 { return false }
+    let after = n - at.to_u64() - 1u64
+    if after == 0 { return false }
+    let domain = s[(at.to_u64() + 1u64)..n].clone()
+    if !std.text.contains(domain, ".") { return false }
+    if domain.starts_with(".") || domain.ends_with(".") { return false }
+    true
+}
+
+fn v_email(v: std.json.Value) -> str fails { ApiError } {
+    let s = v_str(v)?
+    if s.len() > 200 {
+        fail err_400("String must contain at most 200 character(s)")
+    }
+    if s.len() > 0 && !email_ok(s) {
+        fail err_400("Invalid email")
+    }
+    s
+}
+
+fn v_datetime_nullable(v: std.json.Value) -> Option<str> fails { ApiError } {
+    if v.is_null() { return .None }
+    let s = v_str(v)?
+    if !is_iso_datetime(s) { fail err_400("Invalid datetime") }
+    .Some(s)
+}
+
+fn v_fee_percent(v: std.json.Value) -> f64 fails { ApiError } {
+    let f = v_number(v)?
+    if f < 0.0 { fail err_400("Number must be greater than or equal to 0") }
+    if f > 100.0 { fail err_400("Number must be less than or equal to 100") }
+    f
+}
+
+fn patch_bool(obj: std.json.Value, key: str, cur: bool) -> bool fails { ApiError } {
+    match field_of(obj, key) {
+        .Some(v) => v_bool(v)?
+        .None => cur
+    }
+}
+
+fn patch_str(obj: std.json.Value, key: str, cur: str, max_len: u64) -> str fails { ApiError } {
+    match field_of(obj, key) {
+        .Some(v) => v_str_len_max(v, max_len)?
+        .None => cur.clone()
+    }
+}
+
+/// Applies a validated patch object over `st` for one section.
+pub fn apply_settings_patch(st: SettingsState, section: str, obj: std.json.Value) -> SettingsState fails { ApiError } {
+    let out = st.clone()
+    if section == "general" {
+        match field_of(obj, "language") {
+            .Some(v) => out.language = v_enum(v, ["en", "tr"])?
+            .None => {}
+        }
+        match field_of(obj, "currency") {
+            .Some(v) => out.currency = v_enum(v, ["USD", "EUR", "GBP", "TRY"])?
+            .None => {}
+        }
+        match field_of(obj, "dateFormat") {
+            .Some(v) => out.date_format = v_enum(v, ["MM/DD/YYYY", "DD/MM/YYYY", "YYYY-MM-DD"])?
+            .None => {}
+        }
+        out.low_stock_notifications = patch_bool(obj, "lowStockNotifications", out.low_stock_notifications)?
+        match field_of(obj, "cardFeePercent") {
+            .Some(v) => out.card_fee_percent = v_fee_percent(v)?
+            .None => {}
+        }
+        out.scheduled_backup = patch_bool(obj, "scheduledBackup", out.scheduled_backup)?
+        match field_of(obj, "scheduledBackupLastAt") {
+            .Some(v) => out.scheduled_backup_last_at = v_datetime_nullable(v)?
+            .None => {}
+        }
+        out.backup_dir = patch_str(obj, "backupDir", out.backup_dir, 500u64)?
+        out.network_access = patch_bool(obj, "networkAccess", out.network_access)?
+        out.auto_start_on_login = patch_bool(obj, "autoStartOnLogin", out.auto_start_on_login)?
+    } else if section == "business" {
+        out.business_name = patch_str(obj, "name", out.business_name, 200u64)?
+        out.business_address = patch_str(obj, "address", out.business_address, 1000u64)?
+        out.business_phone = patch_str(obj, "phone", out.business_phone, 50u64)?
+        match field_of(obj, "email") {
+            .Some(v) => out.business_email = v_email(v)?
+            .None => {}
+        }
+        out.business_tax_id = patch_str(obj, "taxId", out.business_tax_id, 100u64)?
+    } else if section == "receipt" {
+        out.receipt_header = patch_str(obj, "header", out.receipt_header, 2000u64)?
+        out.receipt_footer = patch_str(obj, "footer", out.receipt_footer, 2000u64)?
+        out.receipt_show_logo = patch_bool(obj, "showLogo", out.receipt_show_logo)?
+    }
+    out
+}
+
+/// Builds a SettingsState from a backup `settings` object, validating fields
+/// with the same rules as settings:update (defaults fill missing keys).
+pub fn settings_from_import(obj: std.json.Value) -> SettingsState fails { ApiError } {
+    let st = default_settings_state()
+    if !obj.is_object() { return st }
+    match field_of(obj, "general") {
+        .Some(g) => {
+            if g.is_object() {
+                st = apply_settings_patch(st, "general", g)?
+            }
+        }
+        .None => {}
+    }
+    match field_of(obj, "business") {
+        .Some(b) => {
+            if b.is_object() {
+                st = apply_settings_patch(st, "business", b)?
+            }
+        }
+        .None => {}
+    }
+    match field_of(obj, "receipt") {
+        .Some(r) => {
+            if r.is_object() {
+                st = apply_settings_patch(st, "receipt", r)?
+            }
+        }
+        .None => {}
+    }
+    st
+}
+
+pub fn handle_settings_update(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock, Win, std.sys.Env } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let section = match field_of(obj, "section") {
+        .Some(v) => v_enum(v, ["general", "business", "receipt"])?
+        .None => fail err_400("Required")
+    }
+    let patch = match field_of(obj, "patch") {
+        .Some(v) => v_object(v)?
+        .None => fail err_400("Required")
+    }
+    let current = read_settings_state(mut db)?
+    let next = apply_settings_patch(current, section, patch)?
+    if section == "general" {
+        if next.auto_start_on_login != current.auto_start_on_login {
+            autostart_sync(next.auto_start_on_login)
+        }
+        upsert_setting_section(mut db, "general", general_section_json(next))?
+    } else if section == "business" {
+        upsert_setting_section(mut db, "business", business_section_json(next))?
+    } else {
+        upsert_setting_section(mut db, "receipt", receipt_section_json(next))?
+    }
+    read_settings_json_value(mut db)?
+}

@@ -1,0 +1,725 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  Minimal ZIP writer/reader (stored entries + deflate read)
+//  and a small XLSX workbook parser (inlineStr/sharedStrings).
+// ============================================================
+
+pub struct ZipEntry {
+    pub name: str
+    pub data: Vec<u8>
+}
+
+pub struct Cell {
+    pub kind: u8
+    pub text: str
+    pub num: f64
+}
+
+pub struct Sheet {
+    pub name: str
+    pub rows: Vec<Vec<Cell>>
+}
+
+pub struct Workbook {
+    pub sheets: Vec<Sheet>
+}
+
+pub fn empty_cell() -> Cell {
+    Cell { kind: 0u8, text: "", num: 0.0 }
+}
+
+pub fn text_cell(s: str) -> Cell {
+    Cell { kind: 1u8, text: s.clone(), num: 0.0 }
+}
+
+pub fn num_cell(f: f64) -> Cell {
+    Cell { kind: 2u8, text: "", num: f }
+}
+
+pub fn bool_cell(b: bool) -> Cell {
+    Cell { kind: 3u8, text: "", num: if b { 1.0 } else { 0.0 } }
+}
+
+// ---------------- Low-level byte helpers ----------------
+
+fn rd_u32(d: [u8], off: u64) -> u64 {
+    d[off].to_u64() |
+        (d[off + 1].to_u64() << 8) |
+        (d[off + 2].to_u64() << 16) |
+        (d[off + 3].to_u64() << 24)
+}
+
+fn rd_u16(d: [u8], off: u64) -> u64 {
+    d[off].to_u64() | (d[off + 1].to_u64() << 8)
+}
+
+fn w_u16(mut out: Vec<u8>, v: u64) {
+    out.push((v & 255u64).to_u8())
+    out.push(((v >> 8) & 255u64).to_u8())
+}
+
+fn w_u32(mut out: Vec<u8>, v: u64) {
+    out.push((v & 255u64).to_u8())
+    out.push(((v >> 8) & 255u64).to_u8())
+    out.push(((v >> 16) & 255u64).to_u8())
+    out.push(((v >> 24) & 255u64).to_u8())
+}
+
+fn push_str_bytes(mut out: Vec<u8>, s: str) {
+    let n = s.len()
+    for i in 0..n {
+        out.push(s.byte(i))
+    }
+}
+
+fn push_slice(mut out: Vec<u8>, d: [u8], start: u64, len: u64) {
+    for i in 0..len {
+        out.push(d[start + i])
+    }
+}
+
+fn slice_to_str(d: [u8], start: u64, len: u64) -> str {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..len {
+        buf.push_byte(d[start + i])
+    }
+    buf.into_str_lossy()
+}
+
+fn crc32(data: [u8]) -> u32 {
+    let c = 0xFFFFFFFFu32
+    let n = data.len()
+    for i in 0..n {
+        c = c ^ data[i].to_u32()
+        for k in 0..8 {
+            if (c & 1u32) != 0u32 {
+                c = (c >> 1) ^ 0xEDB88320u32
+            } else {
+                c = c >> 1
+            }
+        }
+    }
+    c ^ 0xFFFFFFFFu32
+}
+
+// ---------------- ZIP write (stored) ----------------
+
+struct CentralRec {
+    name: str
+    crc: u32
+    size: u64
+    offset: u64
+}
+
+pub fn zip_build(entries: Vec<ZipEntry>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let recs: Vec<CentralRec> = []
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let data_view = e.data.view_of()
+        let crc = crc32(data_view)
+        let size = e.data.len()
+        let offset = out.len()
+        w_u32(mut out, 0x04034b50u64)
+        w_u16(mut out, 20u64)
+        w_u16(mut out, 0u64)
+        w_u16(mut out, 0u64)
+        w_u16(mut out, 0u64)
+        w_u16(mut out, 0u64)
+        w_u32(mut out, crc.to_u64())
+        w_u32(mut out, size)
+        w_u32(mut out, size)
+        w_u16(mut out, e.name.len())
+        w_u16(mut out, 0u64)
+        push_str_bytes(mut out, e.name)
+        for j in 0..size {
+            out.push(e.data[j])
+        }
+        recs.push(CentralRec { name: e.name.clone(), crc: crc, size: size, offset: offset })
+    }
+    let cd_start = out.len()
+    for i in 0..recs.len() {
+        let r = recs[i]
+        w_u32(mut out, 0x02014b50u64)
+        w_u16(mut out, 20u64)
+        w_u16(mut out, 20u64)
+        w_u16(mut out, 0u64)
+        w_u16(mut out, 0u64)
+        w_u16(mut out, 0u64)
+        w_u16(mut out, 0u64)
+        w_u32(mut out, r.crc.to_u64())
+        w_u32(mut out, r.size)
+        w_u32(mut out, r.size)
+        w_u16(mut out, r.name.len())
+        w_u16(mut out, 0u64)
+        w_u16(mut out, 0u64)
+        w_u16(mut out, 0u64)
+        w_u16(mut out, 0u64)
+        w_u32(mut out, 0u64)
+        w_u32(mut out, r.offset)
+        push_str_bytes(mut out, r.name)
+    }
+    let cd_size = out.len() - cd_start
+    w_u32(mut out, 0x06054b50u64)
+    w_u16(mut out, 0u64)
+    w_u16(mut out, 0u64)
+    w_u16(mut out, recs.len())
+    w_u16(mut out, recs.len())
+    w_u32(mut out, cd_size)
+    w_u32(mut out, cd_start)
+    w_u16(mut out, 0u64)
+    out
+}
+
+// ---------------- ZIP read ----------------
+
+fn m4(d: [u8], off: u64, a: u8, b: u8, c: u8, e: u8) -> bool {
+    d[off] == a && d[off + 1] == b && d[off + 2] == c && d[off + 3] == e
+}
+
+pub fn zip_read(data: [u8]) -> Vec<ZipEntry> fails { ApiError } {
+    let n = data.len()
+    let out: Vec<ZipEntry> = []
+    if n < 22u64 { fail err_500("Invalid Excel file") }
+    // Find EOCD.
+    let eocd: i64 = -1
+    let min_pos: u64 = if n > 65557u64 { n - 65557u64 } else { 0u64 }
+    let p = n - 22u64
+    while p >= min_pos {
+        if m4(data, p, 80u8, 75u8, 5u8, 6u8) {
+            eocd = p.to_i64()
+            break
+        }
+        if p == 0u64 { break }
+        p -= 1u64
+    }
+    if eocd < 0 { fail err_500("Invalid Excel file") }
+    let base = eocd.to_u64()
+    let count = rd_u16(data, base + 10u64)
+    let cd_off = rd_u32(data, base + 16u64)
+    let pos = cd_off
+    for idx in 0..count {
+        if pos + 46u64 > n || !m4(data, pos, 80u8, 75u8, 1u8, 2u8) {
+            fail err_500("Invalid Excel file")
+        }
+        let method = rd_u16(data, pos + 10u64)
+        let comp_size = rd_u32(data, pos + 20u64)
+        let uncomp_size = rd_u32(data, pos + 24u64)
+        let name_len = rd_u16(data, pos + 28u64)
+        let extra_len = rd_u16(data, pos + 30u64)
+        let comment_len = rd_u16(data, pos + 32u64)
+        let local_off = rd_u32(data, pos + 42u64)
+        let name = slice_to_str(data, pos + 46u64, name_len)
+        if local_off + 30u64 > n || !m4(data, local_off, 80u8, 75u8, 3u8, 4u8) {
+            fail err_500("Invalid Excel file")
+        }
+        let l_name = rd_u16(data, local_off + 26u64)
+        let l_extra = rd_u16(data, local_off + 28u64)
+        let data_start = local_off + 30u64 + l_name + l_extra
+        if data_start + comp_size > n { fail err_500("Invalid Excel file") }
+        let bytes: Vec<u8> = []
+        if method == 0u64 {
+            push_slice(mut bytes, data, data_start, comp_size)
+        } else if method == 8u64 {
+            let comp: Vec<u8> = []
+            push_slice(mut comp, data, data_start, comp_size)
+            let inflated = std.compress.deflate.inflate_raw(comp.view_of(), uncomp_size) catch {
+                err => fail err_500("Invalid Excel file")
+            }
+            let iv = inflated.view_of()
+            push_slice(mut bytes, iv, 0u64, inflated.len())
+        } else {
+            fail err_500("Unsupported Excel file compression")
+        }
+        out.push(ZipEntry { name: name, data: bytes })
+        pos = pos + 46u64 + name_len + extra_len + comment_len
+    }
+    out
+}
+
+// ---------------- XML string helpers ----------------
+
+pub fn xml_escape(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let n = s.len()
+    for i in 0..n {
+        let b = s.byte(i)
+        if b == 38u8 {
+            out.push_bytes(std.bytes.of_str("&amp;").view_of())
+        } else if b == 60u8 {
+            out.push_bytes(std.bytes.of_str("&lt;").view_of())
+        } else if b == 62u8 {
+            out.push_bytes(std.bytes.of_str("&gt;").view_of())
+        } else if b == 34u8 {
+            out.push_bytes(std.bytes.of_str("&quot;").view_of())
+        } else if b == 39u8 {
+            out.push_bytes(std.bytes.of_str("&apos;").view_of())
+        } else if b == 9u8 || b == 10u8 || b == 13u8 || b >= 32u8 {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
+fn hex_digit_val(b: u8) -> u32 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_u32() }
+    if b >= 65u8 && b <= 70u8 { return (b - 55u8).to_u32() }
+    if b >= 97u8 && b <= 102u8 { return (b - 87u8).to_u32() }
+    0u32
+}
+
+pub fn xml_unescape(s: str) -> str {
+    let out = ""
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b == 38u8 {
+            let semi = find_byte(s, 59u8, i + 1u64)
+            if semi > 0 && (semi - i.to_i64()) <= 12i64 {
+                let ent = s[(i + 1u64)..semi.to_u64()].clone()
+                if ent == "amp" { out.push("&") ; i = semi.to_u64() + 1u64; continue }
+                if ent == "lt" { out.push("<") ; i = semi.to_u64() + 1u64; continue }
+                if ent == "gt" { out.push(">") ; i = semi.to_u64() + 1u64; continue }
+                if ent == "quot" { out.push("\"") ; i = semi.to_u64() + 1u64; continue }
+                if ent == "apos" { out.push("'") ; i = semi.to_u64() + 1u64; continue }
+                if ent.len() >= 2u64 && ent.byte(0u64) == 35u8 {
+                    let cp: u32 = 0u32
+                    if ent.len() >= 3u64 && (ent.byte(1u64) == 120u8 || ent.byte(1u64) == 88u8) {
+                        for k in 2..ent.len() {
+                            cp = cp * 16u32 + hex_digit_val(ent.byte(k))
+                        }
+                    } else {
+                        for k in 1..ent.len() {
+                            let c = ent.byte(k)
+                            if c >= 48u8 && c <= 57u8 { cp = cp * 10u32 + (c - 48u8).to_u32() }
+                        }
+                    }
+                    if cp > 0u32 { std.text.push_scalar(mut out, cp) }
+                    i = semi.to_u64() + 1u64
+                    continue
+                }
+            }
+        }
+        if b < 128u8 {
+            std.text.push_byte(mut out, b)
+            i += 1u64
+        } else {
+            let dec = std.text.decode_char(s, i)
+            if dec.len == 0u64 {
+                std.text.push_scalar(mut out, 0xFFFDu32)
+                i += 1u64
+            } else {
+                std.text.push_scalar(mut out, dec.c)
+                i += dec.len
+            }
+        }
+    }
+    out
+}
+
+fn find_byte(s: str, byte: u8, from: u64) -> i64 {
+    let n = s.len()
+    let i = from
+    while i < n {
+        if s.byte(i) == byte { return i.to_i64() }
+        i += 1u64
+    }
+    -1
+}
+
+pub fn find_str(s: str, needle: str, from: u64) -> i64 {
+    let n = s.len()
+    let m = needle.len()
+    if m == 0u64 { return from.to_i64() }
+    if m > n || from > n - m { return -1 }
+    let i = from
+    while i + m <= n {
+        if str_at(s, i, needle) { return i.to_i64() }
+        i += 1u64
+    }
+    -1
+}
+
+fn str_at(s: str, pos: u64, needle: str) -> bool {
+    let m = needle.len()
+    if pos + m > s.len() { return false }
+    for k in 0..m {
+        if s.byte(pos + k) != needle.byte(k) { return false }
+    }
+    true
+}
+
+pub fn attr_value(tag: str, name: str) -> Option<str> {
+    let needle = "${name}=\""
+    let from: u64 = 0
+    let n = tag.len()
+    while from + needle.len() <= n {
+        let pos = find_str(tag, needle, from)
+        if pos < 0 { return .None }
+        let p = pos.to_u64()
+        let boundary = p > 0u64 && (tag.byte(p - 1u64) == 32u8 || tag.byte(p - 1u64) == 9u8 || tag.byte(p - 1u64) == 10u8 || tag.byte(p - 1u64) == 13u8)
+        if boundary {
+            let start = p + needle.len()
+            let end = find_byte(tag, 34u8, start)
+            if end < 0 { return .None }
+            return .Some(xml_unescape(tag[start..end.to_u64()].clone()))
+        }
+        from = p + 1u64
+    }
+    .None
+}
+
+fn tag_end(s: str, from: u64) -> i64 {
+    find_byte(s, 62u8, from)
+}
+
+// ---------------- Shared strings / worksheets ----------------
+
+fn inner_text(xml: str, start: u64, end: u64, tag: str) -> Option<str> {
+    let open = "<${tag}"
+    let close = "</${tag}>"
+    let p = start
+    while p < end {
+        let rel = find_str(xml, open, p)
+        if rel < 0 || rel.to_u64() >= end { return .None }
+        let o = rel.to_u64()
+        let nextc = if o + open.len() < xml.len() { xml.byte(o + open.len()) } else { 0u8 }
+        if nextc != 32u8 && nextc != 62u8 && nextc != 9u8 && nextc != 10u8 && nextc != 13u8 {
+            p = o + 1u64
+            continue
+        }
+        let te = tag_end(xml, o)
+        if te < 0 { return .None }
+        let teu = te.to_u64()
+        let self_close = teu > o && xml.byte(teu - 1u64) == 47u8
+        if self_close {
+            return .Some("")
+        }
+        let cs = find_str(xml, close, teu + 1u64)
+        if cs < 0 { return .None }
+        return .Some(xml[(teu + 1u64)..cs.to_u64()].clone())
+    }
+    .None
+}
+
+fn collect_t_texts(xml: str, start: u64, end: u64) -> str {
+    let out = ""
+    let p = start
+    while p < end {
+        let rel = find_str(xml, "<t", p)
+        if rel < 0 || rel.to_u64() >= end { break }
+        let o = rel.to_u64()
+        let nextc = if o + 2u64 < xml.len() { xml.byte(o + 2u64) } else { 0u8 }
+        if nextc != 32u8 && nextc != 62u8 && nextc != 9u8 && nextc != 10u8 && nextc != 13u8 {
+            p = o + 1u64
+            continue
+        }
+        let te = tag_end(xml, o)
+        if te < 0 { break }
+        let teu = te.to_u64()
+        if teu > o && xml.byte(teu - 1u64) == 47u8 {
+            p = teu + 1u64
+            continue
+        }
+        let cs = find_str(xml, "</t>", teu + 1u64)
+        if cs < 0 { break }
+        let csu = cs.to_u64()
+        if csu > end { break }
+        out.push(xml_unescape(xml[(teu + 1u64)..csu].clone()))
+        p = csu + 4u64
+    }
+    out
+}
+
+fn parse_shared_strings(xml: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = xml.len()
+    let p: u64 = 0
+    while p < n {
+        let rel = find_str(xml, "<si", p)
+        if rel < 0 { break }
+        let o = rel.to_u64()
+        let nextc = if o + 3u64 < n { xml.byte(o + 3u64) } else { 0u8 }
+        if nextc != 32u8 && nextc != 62u8 && nextc != 47u8 && nextc != 9u8 && nextc != 10u8 && nextc != 13u8 {
+            p = o + 1u64
+            continue
+        }
+        let te = tag_end(xml, o)
+        if te < 0 { break }
+        let teu = te.to_u64()
+        if teu > o && xml.byte(teu - 1u64) == 47u8 {
+            out.push("")
+            p = teu + 1u64
+            continue
+        }
+        let cs = find_str(xml, "</si>", teu + 1u64)
+        if cs < 0 { break }
+        let csu = cs.to_u64()
+        out.push(collect_t_texts(xml, teu + 1u64, csu))
+        p = csu + 5u64
+    }
+    out
+}
+
+fn parse_col_ref(r: str) -> u64 {
+    let col: u64 = 0
+    let n = r.len()
+    for i in 0..n {
+        let b = r.byte(i)
+        let up = if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b }
+        if up >= 65u8 && up <= 90u8 {
+            col = col * 26u64 + (up - 64u8).to_u64()
+        } else if b >= 48u8 && b <= 57u8 {
+            break
+        }
+    }
+    if col > 0u64 { col - 1u64 } else { 0u64 }
+}
+
+fn parse_sheet_xml(xml: str, shared: Vec<str>) -> Vec<Vec<Cell>> fails { ApiError } {
+    let rows: Vec<Vec<Cell>> = []
+    let n = xml.len()
+    let p: u64 = 0
+    let last_row: u64 = 0
+    while p < n {
+        let rel = find_str(xml, "<row", p)
+        if rel < 0 { break }
+        let o = rel.to_u64()
+        let nextc = if o + 4u64 < n { xml.byte(o + 4u64) } else { 0u8 }
+        if nextc != 32u8 && nextc != 62u8 && nextc != 9u8 && nextc != 10u8 && nextc != 13u8 {
+            p = o + 1u64
+            continue
+        }
+        let rte = tag_end(xml, o)
+        if rte < 0 { break }
+        let rteu = rte.to_u64()
+        let row_tag = xml[o..rteu].clone()
+        let row_self = rteu > o && xml.byte(rteu - 1u64) == 47u8
+        let row_num: u64 = match attr_value(row_tag, "r") {
+            .Some(s) => std.num.parse_u64(s.trim()) ?? (last_row + 1u64)
+            .None => last_row + 1u64
+        }
+        let ri: u64 = if row_num > 0u64 { row_num - 1u64 } else { 0u64 }
+        last_row = row_num
+        while rows.len() <= ri {
+            let empty_row: Vec<Cell> = []
+            rows.push(empty_row)
+        }
+        if row_self {
+            p = rteu + 1u64
+            continue
+        }
+        let rcount = match find_str(xml, "</row>", rteu + 1u64) {
+            x if x < 0 => n
+            x => x.to_u64()
+        }
+        let cp = rteu + 1u64
+        let last_col: u64 = 0
+        while cp < rcount {
+            let crel = find_str(xml, "<c", cp)
+            if crel < 0 || crel.to_u64() >= rcount { break }
+            let co = crel.to_u64()
+            let cnext = if co + 2u64 < n { xml.byte(co + 2u64) } else { 0u8 }
+            if cnext != 32u8 && cnext != 62u8 && cnext != 47u8 && cnext != 9u8 && cnext != 10u8 && cnext != 13u8 {
+                cp = co + 1u64
+                continue
+            }
+            let cte = tag_end(xml, co)
+            if cte < 0 { break }
+            let cteu = cte.to_u64()
+            let ctag = xml[co..cteu].clone()
+            let cself = cteu > co && xml.byte(cteu - 1u64) == 47u8
+            let ctype = match attr_value(ctag, "t") {
+                .Some(t) => t
+                .None => ""
+            }
+            let col: u64 = match attr_value(ctag, "r") {
+                .Some(r) => {
+                    let c = parse_col_ref(r)
+                    last_col = c + 1u64
+                    c
+                }
+                .None => {
+                    let c = last_col
+                    last_col = c + 1u64
+                    c
+                }
+            }
+            let cell = empty_cell()
+            if !cself {
+                let cend = match find_str(xml, "</c>", cteu + 1u64) {
+                    x if x < 0 => rcount
+                    x => x.to_u64()
+                }
+                let inner_start = cteu + 1u64
+                if ctype == "s" {
+                    match inner_text(xml, inner_start, cend, "v") {
+                        .Some(v) => {
+                            let si = std.num.parse_u64(v.trim()) ?? (shared.len() + 1u64)
+                            if si < shared.len() { cell = text_cell(shared[si]) }
+                        }
+                        .None => {}
+                    }
+                } else if ctype == "inlineStr" {
+                    cell = text_cell(collect_t_texts(xml, inner_start, cend))
+                } else if ctype == "str" {
+                    match inner_text(xml, inner_start, cend, "v") {
+                        .Some(v) => cell = text_cell(xml_unescape(v))
+                        .None => {}
+                    }
+                } else if ctype == "b" {
+                    let bval = match inner_text(xml, inner_start, cend, "v") {
+                        .Some(v) => v.trim() == "1"
+                        .None => false
+                    }
+                    cell = bool_cell(bval)
+                } else {
+                    match inner_text(xml, inner_start, cend, "v") {
+                        .Some(v) => {
+                            let t = v.trim()
+                            let parsed = try {
+                                Option.Some(std.num.parse_f64(t)?)
+                            } catch {
+                                std.Malformed { .. } => .None
+                            }
+                            match parsed {
+                                .Some(f) => if is_finite_f64(f) { cell = num_cell(f) } else { cell = text_cell(t) }
+                                .None => cell = text_cell(t)
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+                cp = cend + 4u64
+            } else {
+                cp = cteu + 1u64
+            }
+            while rows[ri].len() <= col {
+                rows[ri].push(empty_cell())
+            }
+            rows[ri][col] = cell
+        }
+        p = rcount + 6u64
+    }
+    rows
+}
+
+fn find_zip(entries: Vec<ZipEntry>, name: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+fn bytes_as_text(entry: ZipEntry) -> str {
+    std.text.from_utf8_slice(entry.data.view_of()) catch {
+        err => ""
+    }
+}
+
+fn resolve_target(target: str) -> str {
+    let t = target
+    if std.text.starts_with(t, "/") {
+        return t[1u64..t.len()].clone()
+    }
+    if std.text.starts_with(t, "xl/") { return t.clone() }
+    let out = "xl/${t}"
+    out
+}
+
+pub fn parse_xlsx(data: [u8]) -> Workbook fails { ApiError } {
+    let entries = zip_read(data)?
+    let wb_idx = match find_zip(entries, "xl/workbook.xml") {
+        .Some(i) => i
+        .None => fail err_500("Invalid Excel file")
+    }
+    let wb_xml = bytes_as_text(entries[wb_idx])
+    // Relationships (sheet rId -> target path).
+    let rel_ids: Vec<str> = []
+    let rel_targets: Vec<str> = []
+    match find_zip(entries, "xl/_rels/workbook.xml.rels") {
+        .Some(ri) => {
+            let rx = bytes_as_text(entries[ri])
+            let rp: u64 = 0
+            let rn = rx.len()
+            while rp < rn {
+                let rel = find_str(rx, "<Relationship", rp)
+                if rel < 0 { break }
+                let o = rel.to_u64()
+                let te = tag_end(rx, o)
+                if te < 0 { break }
+                let teu = te.to_u64()
+                let tag = rx[o..teu].clone()
+                match attr_value(tag, "Id") {
+                    .Some(id) => {
+                        match attr_value(tag, "Target") {
+                            .Some(t) => {
+                                rel_ids.push(id)
+                                rel_targets.push(resolve_target(t))
+                            }
+                            .None => {}
+                        }
+                    }
+                    .None => {}
+                }
+                rp = teu + 1u64
+            }
+        }
+        .None => {}
+    }
+    // Shared strings (optional).
+    let shared: Vec<str> = match find_zip(entries, "xl/sharedStrings.xml") {
+        .Some(si) => parse_shared_strings(bytes_as_text(entries[si]))
+        .None => []
+    }
+    let sheets: Vec<Sheet> = []
+    let sp: u64 = 0
+    let wn = wb_xml.len()
+    while sp < wn {
+        let rel = find_str(wb_xml, "<sheet", sp)
+        if rel < 0 { break }
+        let o = rel.to_u64()
+        let nextc = if o + 6u64 < wn { wb_xml.byte(o + 6u64) } else { 0u8 }
+        if nextc != 32u8 && nextc != 62u8 && nextc != 47u8 && nextc != 9u8 && nextc != 10u8 && nextc != 13u8 {
+            sp = o + 1u64
+            continue
+        }
+        let te = tag_end(wb_xml, o)
+        if te < 0 { break }
+        let teu = te.to_u64()
+        let tag = wb_xml[o..teu].clone()
+        let name = match attr_value(tag, "name") {
+            .Some(n) => n
+            .None => ""
+        }
+        let rid = match attr_value(tag, "r:id") {
+            .Some(r) => r
+            .None => ""
+        }
+        let target = ""
+        for i in 0..rel_ids.len() {
+            if rel_ids[i] == rid { target = rel_targets[i].clone() }
+        }
+        if target.len() > 0 {
+            match find_zip(entries, target) {
+                .Some(sheet_idx) => {
+                    let xml = bytes_as_text(entries[sheet_idx])
+                    let rows = parse_sheet_xml(xml, shared)?
+                    sheets.push(Sheet { name: name, rows: rows })
+                }
+                .None => {}
+            }
+        }
+        sp = teu + 1u64
+    }
+    Workbook { sheets: sheets }
+}
+
+pub fn find_sheet(wb: Workbook, name: str) -> Option<u64> {
+    for i in 0..wb.sheets.len() {
+        if wb.sheets[i].name == name { return .Some(i) }
+    }
+    .None
+}

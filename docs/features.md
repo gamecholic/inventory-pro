@@ -104,7 +104,9 @@ Global behaviors apply across pages and are described first.
   running. No prompt appears and closing is never blocked. The first backup
   after launch is the next hour, not immediately.
 - Each day gets one file, `inventory-YYYY-MM-DD-HHMM.xlsx` (local date + time),
-  in the backup folder (default `%APPDATA%\Inventory Pro\backups`, changeable
+  in the backup folder (default `%LOCALAPPDATA%\Inventory Pro\backups`; an
+  existing `%APPDATA%\Inventory Pro` shop folder is reused when present,
+  changeable
   in Settings > Database). Each hourly run writes the file for its hour and
   deletes same-day files from earlier hours (and legacy date-only /
   `inventory-auto-` files), so only the latest hour's file per day is kept.
@@ -1072,7 +1074,8 @@ app Excel), Danger zone (reset), Scheduled backup. Every option the user sees:
 - **Database file**: shows the database file currently in use.
   `Change…` picks another folder via folder picker (an existing
   `inventory.db` there will be used, otherwise a fresh one is created);
-  `Use default` points back at `%APPDATA%\Inventory Pro`. Saving restarts
+  `Use default` points back at `%LOCALAPPDATA%\Inventory Pro` (or the reused
+  existing `%APPDATA%\Inventory Pro` folder). Saving restarts
   the server automatically (§1.10); the current file is never moved or
   copied. The chosen folder is remembered in `db-location.json` beside the
   app's exe.

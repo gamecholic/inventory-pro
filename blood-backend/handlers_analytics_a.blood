@@ -1,0 +1,393 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  Additional analytics reports (part A).
+// ============================================================
+
+fn ha_sorted_json_asc(entries: Vec<SortEntry>, limit: u64) -> str {
+    let n = entries.len()
+    let used: Vec<bool> = []
+    for _i in 0..n { used.push(false) }
+    let out = "["
+    let take = if limit < n { limit } else { n }
+    for k in 0..take {
+        let best: i64 = -1
+        let best_key: f64 = 0.0
+        for i in 0..n {
+            if !used[i] {
+                if best < 0 || entries[i].key < best_key {
+                    best = i.to_i64()
+                    best_key = entries[i].key
+                }
+            }
+        }
+        if best >= 0 {
+            if k > 0 { out.push(",") }
+            out.push(entries[best.to_u64()].json)
+            used[best.to_u64()] = true
+        }
+    }
+    out.push("]")
+    out
+}
+
+pub fn handle_analytics_supplier(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let from = match field_of(obj, "from") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let to = match field_of(obj, "to") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let sql = "SELECT p.supplier_id, s2.company_name, COALESCE(SUM(si.line_total), 0), COALESCE(SUM(si.qty * si.unit_cost), 0) FROM sale_items si INNER JOIN sales s ON si.sale_id = s.id LEFT JOIN products p ON si.product_id = p.id LEFT JOIN suppliers s2 ON p.supplier_id = s2.id WHERE s.created_at >= ${sql_text(from)} AND s.created_at <= ${sql_text(to)} AND s.status = 'completed' GROUP BY p.supplier_id, s2.company_name"
+    let rows = db.query(sql) catch { e => fail err_500(bsqlite.error_text(e)) }
+    let entries: Vec<SortEntry> = []
+    for i in 0..rows.len() {
+        let sid = rs_opt_i64(rows, i, 0)
+        let name = rs_opt_str(rows, i, 1) ?? ""
+        let revenue = round2(rs_f64(rows, i, 2, 0.0))
+        let cost = rs_f64(rows, i, 3, 0.0)
+        let profit = round2(revenue - cost)
+        let o = "{\"supplierId\":"
+        push_json_opt_i64(mut o, sid)
+        o.push(",\"name\":")
+        o.push(json_str(name))
+        o.push(",\"revenue\":")
+        push_json_f64(mut o, revenue)
+        o.push(",\"profit\":")
+        push_json_f64(mut o, profit)
+        o.push(",\"margin\":")
+        push_json_f64(mut o, margin_of(profit, revenue))
+        o.push("}")
+        entries.push(SortEntry { key: revenue, json: o })
+    }
+    sorted_json_desc(entries, entries.len())
+}
+
+pub fn handle_analytics_card_fees(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let from = match field_of(obj, "from") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let to = match field_of(obj, "to") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let st = read_settings_state(mut db)?
+    let fee_percent = st.card_fee_percent
+    let sql = "SELECT substr(s.created_at, 1, 10), COALESCE(SUM(CASE WHEN s.payment_method = 'card' THEN s.total ELSE 0 END), 0), COALESCE(SUM(CASE WHEN s.payment_method = 'split' THEN s.card_amount ELSE 0 END), 0) FROM sales s WHERE s.created_at >= ${sql_text(from)} AND s.created_at <= ${sql_text(to)} AND s.status = 'completed' GROUP BY substr(s.created_at, 1, 10) ORDER BY substr(s.created_at, 1, 10)"
+    let rows = db.query(sql) catch { e => fail err_500(bsqlite.error_text(e)) }
+    let per_day = "["
+    let total_card = 0.0
+    let first = true
+    for i in 0..rows.len() {
+        let day = rs_str(rows, i, 0)
+        let card_rev = round2(rs_f64(rows, i, 1, 0.0) + rs_f64(rows, i, 2, 0.0))
+        if card_rev <= 0.0 { continue }
+        if !first { per_day.push(",") }
+        first = false
+        let item = "{\"day\":${json_str(day)},\"cardRevenue\":"
+        push_json_f64(mut item, card_rev)
+        item.push(",\"feeAmount\":")
+        push_json_f64(mut item, round2((card_rev * fee_percent) / 100.0))
+        item.push("}")
+        per_day.push(item)
+        total_card += card_rev
+    }
+    per_day.push("]")
+    let card_revenue = round2(total_card)
+    let fee_amount = round2((card_revenue * fee_percent) / 100.0)
+    let out = "{\"cardRevenue\":"
+    push_json_f64(mut out, card_revenue)
+    out.push(",\"feePercent\":")
+    push_json_f64(mut out, fee_percent)
+    out.push(",\"feeAmount\":")
+    push_json_f64(mut out, fee_amount)
+    out.push(",\"netCard\":")
+    push_json_f64(mut out, round2(card_revenue - fee_amount))
+    out.push(",\"perDay\":")
+    out.push(per_day)
+    out.push("}")
+    out
+}
+
+pub fn handle_analytics_expenses(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let from = match field_of(obj, "from") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let to = match field_of(obj, "to") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let sql = "SELECT e.category_id, ec.name, SUM(e.amount) FROM expenses e LEFT JOIN expense_categories ec ON e.category_id = ec.id WHERE e.date >= ${sql_text(from)} AND e.date <= ${sql_text(to)} GROUP BY e.category_id, ec.name"
+    let rows = db.query(sql) catch { e => fail err_500(bsqlite.error_text(e)) }
+    let entries: Vec<SortEntry> = []
+    let total = 0.0
+    for i in 0..rows.len() {
+        let cid = rs_opt_i64(rows, i, 0)
+        let name = rs_opt_str(rows, i, 1) ?? ""
+        let sum = round2(rs_f64(rows, i, 2, 0.0))
+        total += sum
+        let o = "{\"categoryId\":"
+        push_json_opt_i64(mut o, cid)
+        o.push(",\"name\":")
+        o.push(json_str(name))
+        o.push(",\"total\":")
+        push_json_f64(mut o, sum)
+        o.push("}")
+        entries.push(SortEntry { key: sum, json: o })
+    }
+    let out = "{\"total\":"
+    push_json_f64(mut out, round2(total))
+    out.push(",\"byCategory\":")
+    out.push(sorted_json_desc(entries, entries.len()))
+    out.push("}")
+    out
+}
+
+pub fn handle_analytics_reorder(mut db: bsqlite.Database) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let now = now_ns()
+    let cutoff = now - 30i64 * 86400i64 * 1000000000i64
+    let cutoff_iso = to_iso_ms(cutoff)
+    let sold_sql = "SELECT si.product_id, COALESCE(SUM(si.qty), 0) FROM sale_items si INNER JOIN sales s ON si.sale_id = s.id WHERE s.created_at >= ${sql_text(cutoff_iso)} AND s.status = 'completed' GROUP BY si.product_id"
+    let sold = db.query(sold_sql) catch { e => fail err_500(bsqlite.error_text(e)) }
+    let ids: Vec<i64> = []
+    let daily: Vec<f64> = []
+    for i in 0..sold.len() {
+        match rs_opt_i64(sold, i, 0) {
+            .Some(pid) => {
+                ids.push(pid)
+                daily.push(rs_f64(sold, i, 1, 0.0) / 30.0)
+            }
+            .None => {}
+        }
+    }
+    let prows = db.query("SELECT id, name, stock_qty, unit, min_stock FROM products WHERE archived_at IS NULL ORDER BY name") catch { e => fail err_500(bsqlite.error_text(e)) }
+    let entries: Vec<SortEntry> = []
+    for i in 0..prows.len() {
+        let pid = rs_i64(prows, i, 0, 0)
+        let name = rs_str(prows, i, 1)
+        let stock = rs_f64(prows, i, 2, 0.0)
+        let unit = rs_str(prows, i, 3)
+        let min_stock = rs_f64(prows, i, 4, 0.0)
+        let avg = 0.0
+        for k in 0..ids.len() {
+            if ids[k] == pid { avg = daily[k] }
+        }
+        let cover: Option<f64> = if avg > 0.0 { .Some(stock / avg) } else { .None }
+        let key = if avg > 0.0 { stock / avg } else { 1.0e300 }
+        let o = "{\"productId\":${pid},\"name\":${json_str(name)},\"stockQty\":"
+        push_json_f64(mut o, stock)
+        o.push(",\"unit\":")
+        o.push(json_str(unit))
+        o.push(",\"minStock\":")
+        push_json_f64(mut o, min_stock)
+        o.push(",\"avgDailySales\":")
+        push_json_f64(mut o, avg)
+        o.push(",\"daysOfCover\":")
+        push_json_opt_f64(mut o, cover)
+        o.push("}")
+        entries.push(SortEntry { key: key, json: o })
+    }
+    ha_sorted_json_asc(entries, entries.len())
+}
+
+pub fn handle_analytics_dead_stock(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let days = match field_of(obj, "days") {
+        .Some(v) => v_int_range(v, 1, 365)?
+        .None => 60
+    }
+    let cutoff = to_iso_ms(now_ns() - days * 86400i64 * 1000000000i64)
+    let last_rows = db.query("SELECT si.product_id, MAX(s.created_at) FROM sale_items si INNER JOIN sales s ON si.sale_id = s.id WHERE s.status = 'completed' GROUP BY si.product_id") catch { e => fail err_500(bsqlite.error_text(e)) }
+    let ids: Vec<i64> = []
+    let ats: Vec<str> = []
+    for i in 0..last_rows.len() {
+        if rs_is_null(last_rows, i, 0) || rs_is_null(last_rows, i, 1) { continue }
+        ids.push(rs_i64(last_rows, i, 0, 0))
+        ats.push(rs_str(last_rows, i, 1))
+    }
+    let prows = db.query("SELECT id, name, stock_qty, unit, cost_price FROM products WHERE archived_at IS NULL ORDER BY name") catch { e => fail err_500(bsqlite.error_text(e)) }
+    let entries: Vec<SortEntry> = []
+    let total = 0.0
+    for i in 0..prows.len() {
+        let stock = rs_f64(prows, i, 2, 0.0)
+        if stock <= 0.0 { continue }
+        let pid = rs_i64(prows, i, 0, 0)
+        let last: Option<str> = .None
+        for k in 0..ids.len() {
+            if ids[k] == pid { last = .Some(ats[k].clone()) }
+        }
+        match last {
+            .Some(at) => if at >= cutoff { continue }
+            .None => {}
+        }
+        let tied = round2(stock * rs_f64(prows, i, 4, 0.0))
+        total += tied
+        let o = "{\"productId\":${pid},\"name\":${json_str(rs_str(prows, i, 1))},\"stockQty\":"
+        push_json_f64(mut o, stock)
+        o.push(",\"unit\":")
+        o.push(json_str(rs_str(prows, i, 3)))
+        o.push(",\"tiedValue\":")
+        push_json_f64(mut o, tied)
+        o.push(",\"lastSoldAt\":")
+        push_json_opt_str(mut o, last)
+        o.push("}")
+        entries.push(SortEntry { key: tied, json: o })
+    }
+    let out = "{\"items\":"
+    out.push(sorted_json_desc(entries, entries.len()))
+    out.push(",\"totalValue\":")
+    push_json_f64(mut out, round2(total))
+    out.push("}")
+    out
+}
+
+pub fn handle_analytics_basket(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let from = match field_of(obj, "from") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let to = match field_of(obj, "to") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let head = db.query("SELECT substr(s.created_at, 1, 10), COUNT(*), COALESCE(SUM(s.total), 0) FROM sales s WHERE s.created_at >= ${sql_text(from)} AND s.created_at <= ${sql_text(to)} AND s.status = 'completed' GROUP BY substr(s.created_at, 1, 10) ORDER BY substr(s.created_at, 1, 10)") catch { e => fail err_500(bsqlite.error_text(e)) }
+    let item_rows = db.query("SELECT substr(s.created_at, 1, 10), COALESCE(SUM(si.qty), 0) FROM sale_items si INNER JOIN sales s ON si.sale_id = s.id WHERE s.created_at >= ${sql_text(from)} AND s.created_at <= ${sql_text(to)} AND s.status = 'completed' GROUP BY substr(s.created_at, 1, 10)") catch { e => fail err_500(bsqlite.error_text(e)) }
+    let out = "["
+    for i in 0..head.len() {
+        if i > 0 { out.push(",") }
+        let day = rs_str(head, i, 0)
+        let sales = rs_i64(head, i, 1, 0)
+        let raw_rev = rs_f64(head, i, 2, 0.0)
+        let items = 0.0
+        for k in 0..item_rows.len() {
+            if rs_str(item_rows, k, 0) == day { items = rs_f64(item_rows, k, 1, 0.0) }
+        }
+        let o = "{\"day\":${json_str(day)},\"sales\":${sales},\"items\":"
+        push_json_f64(mut o, items)
+        o.push(",\"revenue\":")
+        push_json_f64(mut o, round2(raw_rev))
+        o.push(",\"avgItems\":")
+        push_json_f64(mut o, if sales > 0 { items / sales.to_f64() } else { 0.0 })
+        o.push(",\"avgValue\":")
+        push_json_f64(mut o, if sales > 0 { round2(raw_rev / sales.to_f64()) } else { 0.0 })
+        o.push("}")
+        out.push(o)
+    }
+    out.push("]")
+    out
+}
+
+pub fn handle_analytics_discounts(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let from = match field_of(obj, "from") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let to = match field_of(obj, "to") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let rows = db.query("SELECT substr(s.created_at, 1, 10), COALESCE(SUM(s.subtotal), 0), COALESCE(SUM(s.discount), 0), COALESCE(SUM(CASE WHEN s.discount > 0 THEN 1 ELSE 0 END), 0) FROM sales s WHERE s.created_at >= ${sql_text(from)} AND s.created_at <= ${sql_text(to)} AND s.status = 'completed' GROUP BY substr(s.created_at, 1, 10) ORDER BY substr(s.created_at, 1, 10)") catch { e => fail err_500(bsqlite.error_text(e)) }
+    let gross = 0.0
+    let discount = 0.0
+    let discounted_sales = 0i64
+    let per_day = "["
+    for i in 0..rows.len() {
+        if i > 0 { per_day.push(",") }
+        let day = rs_str(rows, i, 0)
+        let g = rs_f64(rows, i, 1, 0.0)
+        let d = rs_f64(rows, i, 2, 0.0)
+        gross += g
+        discount += d
+        discounted_sales += rs_i64(rows, i, 3, 0)
+        let item = "{\"day\":${json_str(day)},\"discount\":"
+        push_json_f64(mut item, round2(d))
+        item.push("}")
+        per_day.push(item)
+    }
+    per_day.push("]")
+    let g_rounded = round2(gross)
+    let d_rounded = round2(discount)
+    let out = "{\"gross\":"
+    push_json_f64(mut out, g_rounded)
+    out.push(",\"discount\":")
+    push_json_f64(mut out, d_rounded)
+    out.push(",\"share\":")
+    push_json_f64(mut out, if g_rounded > 0.0 { (d_rounded / g_rounded) * 100.0 } else { 0.0 })
+    out.push(",\"discountedSales\":${discounted_sales},\"perDay\":")
+    out.push(per_day)
+    out.push("}")
+    out
+}
+
+pub fn handle_analytics_monthly_expenses(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let months = match field_of(obj, "months") {
+        .Some(v) => v_int_range(v, 1, 24)?
+        .None => 6
+    }
+    let zone = now_zone_offset_s()
+    let base_idx = local_month_index(now_ns(), zone)
+    let out = "["
+    let i = months - 1
+    while i >= 0 {
+        let idx = base_idx - i
+        let start = to_iso_ms(month_start_ns(idx, zone))
+        let end = to_iso_ms(month_start_ns(idx + 1, zone))
+        let rows = db.query("SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE date >= ${sql_text(start)} AND date <= ${sql_text(end)}") catch { e => fail err_500(bsqlite.error_text(e)) }
+        let total = if rows.len() > 0 { rs_f64(rows, 0, 0, 0.0) } else { 0.0 }
+        if i < months - 1 { out.push(",") }
+        let o = "{\"month\":${json_str(month_label(idx))},\"total\":"
+        push_json_f64(mut o, round2(total))
+        o.push("}")
+        out.push(o)
+        i -= 1
+    }
+    out.push("]")
+    out
+}
+
+pub fn handle_analytics_inventory_value(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let by = match field_of(obj, "by") {
+        .Some(v) => v_enum(v, ["supplier", "category"])?
+        .None => fail err_400("Required")
+    }
+    let sql = if by == "supplier" {
+        "SELECT p.supplier_id, s.company_name, COALESCE(SUM(p.stock_qty * p.cost_price), 0), COUNT(*) FROM products p LEFT JOIN suppliers s ON p.supplier_id = s.id WHERE p.archived_at IS NULL GROUP BY p.supplier_id, s.company_name"
+    } else {
+        "SELECT p.category_id, c.name, COALESCE(SUM(p.stock_qty * p.cost_price), 0), COUNT(*) FROM products p LEFT JOIN categories c ON p.category_id = c.id WHERE p.archived_at IS NULL GROUP BY p.category_id, c.name"
+    }
+    let rows = db.query(sql) catch { e => fail err_500(bsqlite.error_text(e)) }
+    let total = 0.0
+    for i in 0..rows.len() {
+        total += rs_f64(rows, i, 2, 0.0)
+    }
+    let entries: Vec<SortEntry> = []
+    for i in 0..rows.len() {
+        let id = rs_opt_i64(rows, i, 0)
+        let name = rs_opt_str(rows, i, 1) ?? ""
+        let value = round2(rs_f64(rows, i, 2, 0.0))
+        let key = match id {
+            .Some(n) => "${n}"
+            .None => ""
+        }
+        let o = "{\"key\":${json_str(key)},\"name\":${json_str(name)},\"value\":"
+        push_json_f64(mut o, value)
+        o.push(",\"items\":")
+        push_json_int(mut o, rs_i64(rows, i, 3, 0))
+        o.push(",\"share\":")
+        push_json_f64(mut o, if total > 0.0 { (value / total) * 100.0 } else { 0.0 })
+        o.push("}")
+        entries.push(SortEntry { key: value, json: o })
+    }
+    sorted_json_desc(entries, entries.len())
+}

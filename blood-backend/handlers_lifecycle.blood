@@ -1,0 +1,158 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  Lifecycle, settings, backup and database channels.
+//  Mirrors server/index.ts and src/main/ipc/backup.ts.
+// ============================================================
+
+fn handle_app_stop() -> str needs { Runtime } {
+    if !Runtime.has_shutdown_hook() { return "{\"stopping\":false}" }
+    Runtime.request_stop_delayed(150u32)
+    "{\"stopping\":true}"
+}
+
+fn handle_app_restart() -> str needs { Runtime, Win, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    if !Runtime.has_shutdown_hook() || Runtime.port() == 0u16 {
+        return "{\"restarting\":false,\"script\":null}"
+    }
+    let port = Runtime.port()
+    let ok = spawn_self_relaunch(port, exe_dir())
+    if !ok {
+        return "{\"restarting\":false,\"script\":null}"
+    }
+    launcher_log("INFO restart: successor port=${port}")
+    Runtime.request_stop_delayed(200u32)
+    "{\"restarting\":true,\"script\":null}"
+}
+
+fn handle_enable_firewall() -> str needs { Runtime, Win, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let res = enable_firewall(Runtime.port())
+    let out = "{\"started\":"
+    out.push(if res.started { "true" } else { "false" })
+    out.push(",\"script\":")
+    push_json_opt_str(mut out, res.script)
+    out.push("}")
+    out
+}
+
+fn handle_settings_update_channel(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock, Win, std.sys.Env } fails { ApiError } {
+    handle_settings_update(mut db, move payload)?
+}
+
+// ---------------- database channels ----------------
+
+fn handle_db_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    get_db_info_json()
+}
+
+fn handle_db_select_dir() -> str needs { Win, std.sys.Env, std.sys.Fs } {
+    match win_dialog(2u32, "Choose database folder", user_data_dir(), "") {
+        .Some(p) => json_str(p)
+        .None => "null"
+    }
+}
+
+fn handle_db_set_dir(move payload: Option<std.json.Value>) -> str needs { Win, std.sys.Env, std.sys.Fs, std.sys.Process } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let dir_val = req_field(obj, "dir")?
+    let dir = v_str_max(dir_val, 500u64)?
+    set_db_dir(dir)?
+}
+
+fn handle_db_open_dir() -> str needs { Win, std.sys.Env, std.sys.Fs } {
+    let custom = get_custom_db_dir()
+    let path = if custom.len() > 0u64 { custom } else { user_data_dir() }
+    if win_shell_open(path) { "true" } else { "false" }
+}
+
+// ---------------- backup channels ----------------
+
+fn handle_backup_dir(mut db: bsqlite.Database) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    backup_dir_info_json(mut db)?
+}
+
+fn handle_backup_select_dir(mut db: bsqlite.Database) -> str needs { Win, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let initial = backup_dir(mut db)?
+    match win_dialog(2u32, "Choose backup folder", initial, "") {
+        .Some(p) => json_str(p)
+        .None => "null"
+    }
+}
+
+fn handle_backup_open_dir(mut db: bsqlite.Database) -> str needs { Win, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let dir = backup_dir(mut db)?
+    if win_shell_open(dir) { "true" } else { "false" }
+}
+
+fn handle_backup_export_json(mut db: bsqlite.Database) -> str needs { Win, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let dir = backup_dir(mut db)?
+    let initial = join_path(dir, "inventory-backup.json")
+    let file_path = match win_dialog(1u32, "Export JSON backup", initial, "JSON|*.json") {
+        .Some(p) => p
+        .None => return "null"
+    }
+    let text = collect_backup_json(mut db)?
+    write_text_file(file_path.clone(), text)?
+    json_str(file_path)
+}
+
+fn handle_backup_export_excel(mut db: bsqlite.Database) -> str needs { Win, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let dir = backup_dir(mut db)?
+    let initial = join_path(dir, "inventory-backup.xlsx")
+    let file_path = match win_dialog(1u32, "Export Excel backup", initial, "Excel|*.xlsx") {
+        .Some(p) => p
+        .None => return "null"
+    }
+    write_excel_backup(mut db, file_path.clone())?
+    json_str(file_path)
+}
+
+fn with_import_file_path(file_path: str, counts: str) -> str {
+    "{\"filePath\":${json_str(file_path)},${counts[1..counts.len()]}"
+}
+
+fn handle_backup_import_json(mut db: bsqlite.Database) -> str needs { Win, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let dir = backup_dir(mut db)?
+    let initial = join_path(dir, "inventory-backup.json")
+    let file_path = match win_dialog(0u32, "Import JSON backup", initial, "JSON|*.json") {
+        .Some(p) => p
+        .None => return "null"
+    }
+    let text = read_text_file(file_path.clone())?
+    let counts = replace_all_json(mut db, text)?
+    with_import_file_path(file_path, counts)
+}
+
+fn handle_backup_import_excel(mut db: bsqlite.Database) -> str needs { Win, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let dir = backup_dir(mut db)?
+    let initial = join_path(dir, "inventory-backup.xlsx")
+    let file_path = match win_dialog(0u32, "Import Excel backup", initial, "Excel|*.xlsx") {
+        .Some(p) => p
+        .None => return "null"
+    }
+    let counts = read_excel_backup(mut db, file_path.clone())?
+    with_import_file_path(file_path, counts)
+}
+
+fn handle_backup_import_legacy_excel(mut db: bsqlite.Database) -> str needs { Win, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let dir = backup_dir(mut db)?
+    let file_path = match win_dialog(0u32, "Import from old app Excel", dir, "Excel|*.xlsx") {
+        .Some(p) => p
+        .None => return "null"
+    }
+    let counts = read_legacy_backup(mut db, file_path.clone())?
+    with_import_file_path(file_path, counts)
+}
+
+fn handle_backup_quick(mut db: bsqlite.Database) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { ApiError } {
+    write_quick_backup(mut db, now_ns(), now_zone_offset_s())?
+}
+
+fn handle_backup_status_channel(mut db: bsqlite.Database) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Win } fails { ApiError } {
+    get_backup_status(mut db, now_ns())?
+}
+
+fn handle_db_reset_channel(mut db: bsqlite.Database) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    reset_database(mut db)?
+    "true"
+}

@@ -1,0 +1,286 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  Expenses, expense categories and sale cancel / date edit.
+// ============================================================
+
+fn hexp_row_json(rows: bsqlite.RowSet, i: u64) -> str {
+    let o = "{\"id\":"
+    push_json_int(mut o, rs_i64(rows, i, 0, 0))
+    o.push(",\"date\":")
+    o.push(json_str(rs_str(rows, i, 1)))
+    o.push(",\"amount\":")
+    push_json_f64(mut o, rs_f64(rows, i, 2, 0.0))
+    o.push(",\"description\":")
+    o.push(json_str(rs_str(rows, i, 3)))
+    o.push(",\"categoryId\":")
+    push_json_opt_i64(mut o, rs_opt_i64(rows, i, 4))
+    o.push(",\"categoryName\":")
+    push_json_opt_str(mut o, rs_opt_str(rows, i, 5))
+    o.push(",\"paymentMethod\":")
+    o.push(json_str(rs_str(rows, i, 6)))
+    o.push(",\"recipient\":")
+    push_json_opt_str(mut o, rs_opt_str(rows, i, 7))
+    o.push(",\"reference\":")
+    push_json_opt_str(mut o, rs_opt_str(rows, i, 8))
+    o.push(",\"notes\":")
+    push_json_opt_str(mut o, rs_opt_str(rows, i, 9))
+    o.push("}")
+    o
+}
+
+fn hexp_select_sql(where_sql: str) -> str {
+    "SELECT e.id, e.date, e.amount, e.description, e.category_id, ec.name, e.payment_method, e.recipient, e.reference, e.notes FROM expenses e LEFT JOIN expense_categories ec ON e.category_id = ec.id${where_sql}"
+}
+
+pub fn handle_expenses_list(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let from = match field_of(obj, "from") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let to = match field_of(obj, "to") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let category_id = hm_opt_id(obj, "categoryId")?
+    let payment = match field_of(obj, "payment") {
+        .Some(v) => v_enum(v, ["all", "cash", "card", "bank", "check", "other"])?
+        .None => "all"
+    }
+    let search = match field_of(obj, "search") {
+        .Some(v) => v_str_max(v, 200)?
+        .None => ""
+    }
+    let conds = "e.date >= ${sql_text(from)} AND e.date <= ${sql_text(to)}"
+    match category_id {
+        .Some(cid) => and_cond(mut conds, "e.category_id = ${cid}")
+        .None => {}
+    }
+    if payment != "all" { and_cond(mut conds, "e.payment_method = ${sql_text(payment)}") }
+    let q = search.trim()
+    if q.len() > 0 {
+        let like = sql_text("%${lower_ascii(q)}%")
+        and_cond(mut conds, "(lower(e.description) LIKE ${like} OR lower(e.recipient) LIKE ${like} OR lower(e.reference) LIKE ${like} OR lower(e.notes) LIKE ${like})")
+    }
+    let sql = "${hexp_select_sql(" WHERE ${conds}")} ORDER BY e.date DESC"
+    let rows = db.query(sql) catch { e => fail err_500(bsqlite.error_text(e)) }
+    let out = "["
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        out.push(hexp_row_json(rows, i))
+    }
+    out.push("]")
+    out
+}
+
+struct ExpenseIn {
+    date: str
+    amount: f64
+    description: str
+    category_id: Option<i64>
+    payment_method: str
+    recipient: str
+    reference: str
+    notes: str
+}
+
+fn parse_expense_input(obj: std.json.Value) -> ExpenseIn fails { ApiError } {
+    let date = match field_of(obj, "date") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let amount = match field_of(obj, "amount") {
+        .Some(v) => v_number(v)?
+        .None => fail err_400("Required")
+    }
+    if amount <= 0.0 { fail err_400("Number must be greater than 0") }
+    let description = match field_of(obj, "description") {
+        .Some(v) => v_str_max(v, 500)?.trim().clone()
+        .None => fail err_400("Required")
+    }
+    if description.len() == 0 { fail err_400("String must contain at least 1 character(s)") }
+    let category_id = hm_opt_id(obj, "categoryId")?
+    let payment_method = match field_of(obj, "paymentMethod") {
+        .Some(v) => v_enum(v, ["cash", "card", "bank", "check", "other"])?
+        .None => "cash"
+    }
+    let recipient = match field_of(obj, "recipient") {
+        .Some(v) => hm_trimmed(v, 200u64, "")?
+        .None => ""
+    }
+    let reference = match field_of(obj, "reference") {
+        .Some(v) => hm_trimmed(v, 200u64, "")?
+        .None => ""
+    }
+    let notes = match field_of(obj, "notes") {
+        .Some(v) => hm_trimmed(v, 2000u64, "")?
+        .None => ""
+    }
+    ExpenseIn { date, amount, description, category_id, payment_method, recipient, reference, notes }
+}
+
+fn hexp_by_id(mut db: bsqlite.Database, id: i64) -> str needs { std.sys.Fs } fails { ApiError } {
+    let sql = "${hexp_select_sql(" WHERE e.id = ${id}")}"
+    let rows = db.query(sql) catch { e => fail err_500(bsqlite.error_text(e)) }
+    if rows.len() == 0 { fail err_500("Expense not found after save") }
+    hexp_row_json(rows, 0)
+}
+
+pub fn handle_expenses_create(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let e = parse_expense_input(obj)?
+    let now = to_iso_ms(now_ns())
+    let sql = "INSERT INTO expenses (date, amount, description, category_id, payment_method, recipient, reference, notes, created_at, updated_at) VALUES (${sql_text(e.date)}, ${push_num_str(e.amount)}, ${sql_text(e.description)}, ${hm_id_sql(e.category_id)}, ${sql_text(e.payment_method)}, ${hm_text_or_null(e.recipient)}, ${hm_text_or_null(e.reference)}, ${hm_text_or_null(e.notes)}, ${sql_text(now)}, ${sql_text(now)})"
+    hm_exec(mut db, sql)?
+    let id = hm_last_id(mut db)
+    hexp_by_id(mut db, id)?
+}
+
+pub fn handle_expenses_update(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let id = hm_id_from(obj)?
+    let e = parse_expense_input(obj)?
+    let now = to_iso_ms(now_ns())
+    let sql = "UPDATE expenses SET date = ${sql_text(e.date)}, amount = ${push_num_str(e.amount)}, description = ${sql_text(e.description)}, category_id = ${hm_id_sql(e.category_id)}, payment_method = ${sql_text(e.payment_method)}, recipient = ${hm_text_or_null(e.recipient)}, reference = ${hm_text_or_null(e.reference)}, notes = ${hm_text_or_null(e.notes)}, updated_at = ${sql_text(now)} WHERE id = ${id}"
+    hm_exec(mut db, sql)?
+    hexp_by_id(mut db, id)?
+}
+
+pub fn handle_expenses_delete(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let id = hm_id_from(obj)?
+    hm_exec(mut db, "DELETE FROM expenses WHERE id = ${id}")?
+    "true"
+}
+
+fn hexp_cat_row(rows: bsqlite.RowSet, i: u64) -> str {
+    let o = "{\"id\":"
+    push_json_int(mut o, rs_i64(rows, i, 0, 0))
+    o.push(",\"name\":")
+    o.push(json_str(rs_str(rows, i, 1)))
+    o.push(",\"description\":")
+    push_json_opt_str(mut o, rs_opt_str(rows, i, 2))
+    o.push("}")
+    o
+}
+
+pub fn handle_expense_categories_list(mut db: bsqlite.Database) -> str needs { std.sys.Fs } fails { ApiError } {
+    let rows = db.query("SELECT id, name, description FROM expense_categories ORDER BY name") catch { e => fail err_500(bsqlite.error_text(e)) }
+    let out = "["
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        out.push(hexp_cat_row(rows, i))
+    }
+    out.push("]")
+    out
+}
+
+fn hexp_cat_by_id(mut db: bsqlite.Database, id: i64) -> str needs { std.sys.Fs } fails { ApiError } {
+    let rows = db.query("SELECT id, name, description FROM expense_categories WHERE id = ${id}") catch { e => fail err_500(bsqlite.error_text(e)) }
+    if rows.len() == 0 { fail err_500("Category not found after save") }
+    hexp_cat_row(rows, 0)
+}
+
+pub fn handle_expense_categories_create(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let name = match field_of(obj, "name") {
+        .Some(v) => v_str_max(v, 200)?.trim().clone()
+        .None => fail err_400("Required")
+    }
+    if name.len() == 0 { fail err_400("String must contain at least 1 character(s)") }
+    let desc = match field_of(obj, "description") {
+        .Some(v) => v_str_max(v, 1000)?.trim().clone()
+        .None => ""
+    }
+    let now = to_iso_ms(now_ns())
+    hm_exec(mut db, "INSERT INTO expense_categories (name, description, created_at) VALUES (${sql_text(name)}, ${hm_text_or_null(desc)}, ${sql_text(now)})")?
+    hexp_cat_by_id(mut db, hm_last_id(mut db))?
+}
+
+pub fn handle_expense_categories_update(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let id = hm_id_from(obj)?
+    let name = match field_of(obj, "name") {
+        .Some(v) => v_str_max(v, 200)?.trim().clone()
+        .None => fail err_400("Required")
+    }
+    if name.len() == 0 { fail err_400("String must contain at least 1 character(s)") }
+    let desc = match field_of(obj, "description") {
+        .Some(v) => v_str_max(v, 1000)?.trim().clone()
+        .None => ""
+    }
+    hm_exec(mut db, "UPDATE expense_categories SET name = ${sql_text(name)}, description = ${hm_text_or_null(desc)} WHERE id = ${id}")?
+    hexp_cat_by_id(mut db, id)?
+}
+
+pub fn handle_expense_categories_delete(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let id = hm_id_from(obj)?
+    let _ = db.exec("BEGIN IMMEDIATE") catch { e => fail err_500(bsqlite.error_text(e)) }
+    hm_exec(mut db, "UPDATE expenses SET category_id = NULL WHERE category_id = ${id}")?
+    hm_exec(mut db, "DELETE FROM expense_categories WHERE id = ${id}")?
+    hm_exec(mut db, "COMMIT")?
+    "true"
+}
+
+// ---------------- sales:cancel / sales:update-date ----------------
+
+fn hsale_detail(mut db: bsqlite.Database, id: i64) -> str needs { std.sys.Fs } fails { ApiError } {
+    let p = std.json.Value.parse("{\"id\":${id}}") catch { std.json.Bad { .. } => fail err_500("Invalid JSON") }
+    handle_sales_get(mut db, .Some(p))?
+}
+
+pub fn handle_sales_cancel(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let id = hm_id_from(obj)?
+    let srows = db.query("SELECT receipt_no, status FROM sales WHERE id = ${id}") catch { e => fail err_500(bsqlite.error_text(e)) }
+    if srows.len() == 0 { fail err_500("Sale not found") }
+    if rs_str(srows, 0, 1) == "canceled" { fail err_500("Sale is already canceled") }
+    let receipt = rs_str(srows, 0, 0)
+    let now = to_iso_ms(now_ns())
+    let items = db.query("SELECT product_id, qty FROM sale_items WHERE sale_id = ${id}") catch { e => fail err_500(bsqlite.error_text(e)) }
+    let _ = db.exec("BEGIN IMMEDIATE") catch { e => fail err_500(bsqlite.error_text(e)) }
+    let tx_ok = false
+    defer {
+        if !tx_ok {
+            let _ = db.exec("ROLLBACK") catch { err => bsqlite.Outcome { rows: 0, plan: .NoTable, peak_rows: 0 } }
+        }
+    }
+    for i in 0..items.len() {
+        if rs_is_null(items, i, 0) { continue }
+        let pid = rs_i64(items, i, 0, 0)
+        let qty = rs_f64(items, i, 1, 0.0)
+        let prows = db.query("SELECT stock_qty, cost_price, selling_price FROM products WHERE id = ${pid}") catch { e => fail err_500(bsqlite.error_text(e)) }
+        if prows.len() == 0 { continue }
+        let stock = rs_f64(prows, 0, 0, 0.0)
+        let cost = rs_f64(prows, 0, 1, 0.0)
+        let selling = rs_f64(prows, 0, 2, 0.0)
+        hm_exec(mut db, "UPDATE products SET stock_qty = ${push_num_str(stock + qty)}, updated_at = ${sql_text(now)} WHERE id = ${pid}")?
+        hm_log_adjustment(mut db, pid, qty, "restore", "Cancel ${receipt}", .Some(cost), .Some(selling))?
+    }
+    hm_exec(mut db, "UPDATE sales SET status = 'canceled', canceled_at = ${sql_text(now)} WHERE id = ${id}")?
+    hm_exec(mut db, "COMMIT")?
+    tx_ok = true
+    hsale_detail(mut db, id)?
+}
+
+pub fn handle_sales_update_date(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let id = hm_id_from(obj)?
+    let created = match field_of(obj, "createdAt") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let srows = db.query("SELECT status FROM sales WHERE id = ${id}") catch { e => fail err_500(bsqlite.error_text(e)) }
+    if srows.len() == 0 { fail err_500("Sale not found") }
+    if rs_str(srows, 0, 0) == "canceled" { fail err_500("Cannot change the date of a canceled sale") }
+    let now = now_ns()
+    let target = match parse_iso_ns(created) {
+        .Some(t) => t
+        .None => fail err_500("Invalid sale date")
+    }
+    if target > now + FUTURE_TOLERANCE_NS { fail err_500("Sale date cannot be in the future") }
+    hm_exec(mut db, "UPDATE sales SET created_at = ${sql_text(created)} WHERE id = ${id}")?
+    hsale_detail(mut db, id)?
+}

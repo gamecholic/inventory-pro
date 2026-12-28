@@ -1,0 +1,295 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  Quick / hourly scheduled Excel backups, same-day retention,
+//  and cloud sync status for the newest backup file.
+//  Mirrors backupStatus.ts + scheduledBackup.ts.
+// ============================================================
+
+const REFERENCE_MIN_AGE_NS: i64 = 600_000_000_000
+
+struct BackupFileInfo {
+    name: str
+    path: str
+    mtime_ns: i64
+    size_bytes: u64
+}
+
+fn local_dt(ts_ns: i64, offset_s: i64) -> std.time.DateTime {
+    std.time.at_offset(std.time.Timestamp { ns: ts_ns }, offset_s)
+}
+
+pub fn scheduled_file_name(ts_ns: i64, offset_s: i64) -> str {
+    let dt = local_dt(ts_ns, offset_s)
+    let y = pad4_i32(dt.date.year)
+    let mo = pad2_u64(dt.date.month.to_u64())
+    let d = pad2_u64(dt.date.day.to_u64())
+    let h = pad2_u64(dt.time.hour.to_u64())
+    let mi = pad2_u64(dt.time.minute.to_u64())
+    "inventory-${y}-${mo}-${d}-${h}${mi}.xlsx"
+}
+
+pub fn scheduled_day_prefix(ts_ns: i64, offset_s: i64) -> str {
+    let dt = local_dt(ts_ns, offset_s)
+    let y = pad4_i32(dt.date.year)
+    let mo = pad2_u64(dt.date.month.to_u64())
+    let d = pad2_u64(dt.date.day.to_u64())
+    "inventory-${y}-${mo}-${d}"
+}
+
+fn lower_char(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+fn is_backup_name(name: str) -> bool {
+    let n = name.len()
+    if n < 13 { return false }
+    let prefix = "inventory-"
+    for i in 0..10 {
+        if lower_char(name.byte(i)) != prefix.byte(i) { return false }
+    }
+    let suffix = ".xlsx"
+    for i in 0..5 {
+        if lower_char(name.byte(n - 5 + i)) != suffix.byte(i) { return false }
+    }
+    for i in 10..(n - 5) {
+        let b = name.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 46u8 || b == 45u8
+        if !ok { return false }
+    }
+    true
+}
+
+fn list_backup_files(dir: str) -> Vec<BackupFileInfo> needs { std.sys.Fs } {
+    let out: Vec<BackupFileInfo> = []
+    let entries = std.sys.Fs.list(dir) catch {
+        err => return out
+    }
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let name = e.name.clone()
+        if !is_backup_name(name) { continue }
+        let path = join_path(dir, name)
+        let st = std.sys.Fs.stat(path) catch {
+            err => continue
+        }
+        if st.kind != std.sys.FileKind.File { continue }
+        out.push(BackupFileInfo { name: name, path: path, mtime_ns: st.modified.ns, size_bytes: st.len })
+    }
+    out
+}
+
+fn pick_newest(files: Vec<BackupFileInfo>) -> Option<u64> {
+    if files.len() == 0 { return .None }
+    let best: u64 = 0
+    for i in 1..files.len() {
+        if files[i].mtime_ns > files[best].mtime_ns { best = i }
+    }
+    .Some(best)
+}
+
+fn pick_reference(files: Vec<BackupFileInfo>, newest_path: str, now_ns: i64) -> Option<u64> {
+    let cutoff = now_ns - REFERENCE_MIN_AGE_NS
+    let found = false
+    let best: u64 = 0
+    for i in 0..files.len() {
+        if files[i].path == newest_path || files[i].mtime_ns > cutoff { continue }
+        if !found || files[i].mtime_ns < files[best].mtime_ns {
+            best = i
+            found = true
+        }
+    }
+    if found { .Some(best) } else { .None }
+}
+
+fn normalize_dir_key(s: str) -> str {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let n = s.len()
+    for i in 0..n {
+        let b = s.byte(i)
+        let c = lower_char(b)
+        if c == 47u8 {
+            buf.push_byte(92u8)
+        } else {
+            buf.push_byte(c)
+        }
+    }
+    let out = buf.into_str_lossy()
+    // trim leading/trailing backslashes
+    let start: u64 = 0
+    let end: u64 = out.len()
+    while start < end && out.byte(start) == 92u8 { start += 1 }
+    while end > start && out.byte(end - 1) == 92u8 { end -= 1 }
+    out[start..end].clone()
+}
+
+fn detect_provider(dir: str) -> str needs { std.sys.Env } {
+    let p = "\\${normalize_dir_key(dir)}\\"
+    if std.text.contains(p, "\\my drive\\") || std.text.contains(p, "\\google drive\\") || std.text.contains(p, "\\shared drives\\") {
+        return "google-drive"
+    }
+    let names: [str; 3] = ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"]
+    for i in 0..3 {
+        match std.sys.Env.var(names[i]) {
+            .Some(v) => {
+                let root = v.trim()
+                if root.len() == 0 { continue }
+                let prefix = "\\${normalize_dir_key(root)}\\"
+                if std.text.starts_with(p, prefix) { return "onedrive" }
+            }
+            .None => {}
+        }
+    }
+    "local"
+}
+
+fn classify_sync(file_index: i32, reference_index: i32) -> str {
+    if reference_index <= 0 || file_index < 0 { return "unknown" }
+    if file_index == reference_index { "synced" } else { "pending" }
+}
+
+/// Deletes same-day earlier scheduled files, legacy date-only files and Bun
+/// auto files in `dir`, keeping `keep_path`. Best effort.
+pub fn prune_same_day_scheduled_files(ts_ns: i64, offset_s: i64, dir: str, keep_path: str) needs { std.sys.Fs } {
+    let prefix = scheduled_day_prefix(ts_ns, offset_s)
+    let keep = base_name(keep_path)
+    let day = prefix[10..prefix.len()].clone()
+    let bun_prefix = "inventory-auto-${day}-"
+    let legacy_name = "${prefix}.xlsx"
+    let entries = std.sys.Fs.list(dir) catch {
+        err => return
+    }
+    for i in 0..entries.len() {
+        let file = entries[i].name.clone()
+        if file == keep { continue }
+        let is_hourly = std.text.starts_with(file, "${prefix}-") && std.text.ends_with(file, ".xlsx")
+        let is_legacy = file == legacy_name
+        let is_bun = std.text.starts_with(file, bun_prefix) && std.text.ends_with(file, ".xlsx")
+        if !is_hourly && !is_legacy && !is_bun { continue }
+        let _ = std.sys.Fs.remove(join_path(dir, file)) catch {
+            err => ()
+        }
+    }
+}
+
+fn record_last_backup(mut db: bsqlite.Database, ts_ns: i64) needs { std.sys.Fs, std.sys.Clock } {
+    let st = read_settings_state(mut db) catch {
+        e => return
+    }
+    let next = st
+    next.scheduled_backup_last_at = .Some(to_iso_ms(ts_ns))
+    let _ = upsert_setting_section(mut db, "general", general_section_json(next)) catch {
+        e => ()
+    }
+}
+
+pub fn write_quick_backup(mut db: bsqlite.Database, ts_ns: i64, offset_s: i64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { ApiError } {
+    let dir = backup_dir(mut db)?
+    let file_name = scheduled_file_name(ts_ns, offset_s)
+    let file_path = join_path(dir, file_name)
+    let tmp_path = "${file_path}.${std.sys.Process.pid()}-${ts_ns / 1000000}"
+    let written = try {
+        write_excel_backup(mut db, tmp_path)?
+        true
+    } catch {
+        ApiError { .. } => false
+    }
+    if !written {
+        let _ = std.sys.Fs.remove(tmp_path) catch { err => () }
+        fail err_500("Could not write backup file")
+    }
+    std.sys.Fs.rename(tmp_path, file_path) catch {
+        err => {
+            let _ = std.sys.Fs.remove(tmp_path) catch { err2 => () }
+            fail err_500("Could not write backup file")
+        }
+    }
+    prune_same_day_scheduled_files(ts_ns, offset_s, dir, file_path)
+    record_last_backup(mut db, ts_ns)
+    let st = std.sys.Fs.stat(file_path) catch {
+        err => fail err_500("Could not write backup file")
+    }
+    "{\"fileName\":${json_str(file_name)},\"filePath\":${json_str(file_path)},\"sizeBytes\":${st.len},\"writtenAt\":${json_str(to_iso_ms(st.modified.ns))}}"
+}
+
+/// Writes the hourly scheduled backup if enabled. Returns an error message
+/// for the SSE toast on failure, or `.None` on success/disabled.
+pub fn run_scheduled_backup(db_path: str, ts_ns: i64, offset_s: i64) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Win } {
+    let db = open_database(db_path) catch {
+        e => return .Some(bsqlite.error_text(e))
+    }
+    defer bsqlite.Database.close(move db)
+    let st = read_settings_state(mut db) catch {
+        e => return .Some(e.msg.clone())
+    }
+    if !st.scheduled_backup { return .None }
+    let dir = resolve_backup_dir(st.backup_dir)
+    let file_path = join_path(dir, scheduled_file_name(ts_ns, offset_s))
+    let tmp_path = "${file_path}.tmp"
+    let ok = try {
+        write_excel_backup(mut db, tmp_path)?
+        true
+    } catch {
+        ApiError { .. } => false
+    }
+    if !ok {
+        let _ = std.sys.Fs.remove(tmp_path) catch { err => () }
+        return .Some("Could not write backup file")
+    }
+    std.sys.Fs.rename(tmp_path, file_path) catch {
+        err => {
+            let _ = std.sys.Fs.remove(tmp_path) catch { err2 => () }
+            return .Some("Could not write backup file")
+        }
+    }
+    prune_same_day_scheduled_files(ts_ns, offset_s, dir, file_path)
+    record_last_backup(mut db, ts_ns)
+    .None
+}
+
+pub fn get_backup_status(mut db: bsqlite.Database, ts_ns: i64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Win } fails { ApiError } {
+    let folder = backup_dir(mut db)?
+    let provider = detect_provider(folder)
+    let files = list_backup_files(folder)
+    let newest = pick_newest(files)
+    let out = "{\"folder\":${json_str(folder)},\"provider\":${json_str(provider)},\"sync\":"
+    let newest_index = match newest {
+        .Some(i) => i
+        .None => {
+            let sync = if provider == "local" { "local" } else { "unknown" }
+            out.push(json_str(sync))
+            out.push(",\"reason\":\"no-file\",\"fileName\":null,\"filePath\":null,\"sizeBytes\":null,\"writtenAt\":null,\"checkedAt\":")
+            out.push(json_str(to_iso_ms(ts_ns)))
+            out.push("}")
+            return out
+        }
+    }
+    let nf = files[newest_index]
+    let base_tail = ",\"fileName\":${json_str(nf.name)},\"filePath\":${json_str(nf.path)},\"sizeBytes\":${nf.size_bytes},\"writtenAt\":${json_str(to_iso_ms(nf.mtime_ns))},\"checkedAt\":${json_str(to_iso_ms(ts_ns))}}"
+    if provider == "local" {
+        out.push("\"local\",\"reason\":\"no-cloud\"")
+        out.push(base_tail)
+        return out
+    }
+    let ref_opt = pick_reference(files, nf.path, ts_ns)
+    match ref_opt {
+        .None => {
+            out.push("\"unknown\",\"reason\":\"no-reference\"")
+            out.push(base_tail)
+            return out
+        }
+        .Some(ri) => {
+            let ref = files[ri]
+            let file_index = win_sync_overlay(nf.path)
+            let reference_index = win_sync_overlay(ref.path)
+            if reference_index <= 0 || file_index < 0 {
+                out.push("\"unknown\",\"reason\":\"no-overlay\"")
+            } else {
+                out.push(json_str(classify_sync(file_index, reference_index)))
+                out.push(",\"reason\":null")
+            }
+            out.push(base_tail)
+            return out
+        }
+    }
+}

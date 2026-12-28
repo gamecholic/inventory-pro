@@ -1,0 +1,195 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  Time-bucket analytics (weekday, monthly, hourly).
+// ============================================================
+
+fn hb_parse_u64(s: str, fallback: u64) -> u64 {
+    std.num.parse_u64(s.trim()) ?? fallback
+}
+
+fn hb_ymd(s: str) -> (i64, i64, i64) {
+    let y = hb_parse_u64(s[0..4], 1970u64).to_i64()
+    let m = hb_parse_u64(s[5..7], 1u64).to_i64()
+    let d = hb_parse_u64(s[8..10], 1u64).to_i64()
+    (y, m, d)
+}
+
+/// Days since 1970-01-01 for a proleptic Gregorian civil date.
+fn hb_days(y: i64, m: i64, d: i64) -> i64 {
+    let yy = if m <= 2 { y - 1 } else { y }
+    let era = if yy >= 0 { yy } else { yy - 399 } / 400
+    let yoe = yy - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+fn hb_mod7(n: i64) -> i64 {
+    let r = n % 7
+    if r < 0 { r + 7 } else { r }
+}
+
+/// Monday = 0 .. Sunday = 6.
+fn hb_weekday_days(days: i64) -> i64 {
+    hb_mod7(days + 3)
+}
+
+fn hb_weekday_ymd(y: i64, m: i64, d: i64) -> i64 {
+    hb_weekday_days(hb_days(y, m, d))
+}
+
+fn hb_local_dt(ts_ns: i64, offset_s: i64) -> std.time.DateTime {
+    std.time.at_offset(std.time.Timestamp { ns: ts_ns }, offset_s)
+}
+
+pub fn handle_analytics_weekday(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let from = match field_of(obj, "from") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let to = match field_of(obj, "to") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let (fy, fm, fd) = hb_ymd(from)
+    let (ty, tm, td) = hb_ymd(to)
+    let start_days = hb_days(fy, fm, fd)
+    let end_days = hb_days(ty, tm, td)
+    let occ: Vec<i64> = []
+    for _i in 0..7 { occ.push(0) }
+    let dd = start_days
+    while dd <= end_days {
+        let w = hb_weekday_days(dd)
+        occ[w.to_u64()] = occ[w.to_u64()] + 1
+        dd += 1
+    }
+    let rows = db.query("SELECT created_at, total FROM sales WHERE created_at >= ${sql_text(from)} AND created_at <= ${sql_text(to)} AND status = 'completed'") catch { e => fail err_500(bsqlite.error_text(e)) }
+    let counts: Vec<i64> = []
+    let sums: Vec<f64> = []
+    for _i in 0..7 {
+        counts.push(0)
+        sums.push(0.0)
+    }
+    let zone = now_zone_offset_s()
+    for i in 0..rows.len() {
+        let created = rs_str(rows, i, 0)
+        let total = rs_f64(rows, i, 1, 0.0)
+        match parse_iso_ns(created) {
+            .Some(ts) => {
+                let dt = hb_local_dt(ts, zone)
+                let w = hb_weekday_ymd(dt.date.year.to_i64(), dt.date.month.to_u64().to_i64(), dt.date.day.to_u64().to_i64())
+                let wi = w.to_u64()
+                counts[wi] = counts[wi] + 1
+                sums[wi] = sums[wi] + total
+            }
+            .None => {}
+        }
+    }
+    let out = "["
+    for w in 0..7 {
+        if w > 0 { out.push(",") }
+        let n = counts[w]
+        let o_count = occ[w]
+        let revenue = round2(sums[w])
+        let o = "{\"weekday\":${w},\"sales\":${n},\"revenue\":"
+        push_json_f64(mut o, revenue)
+        o.push(",\"avgSales\":")
+        push_json_f64(mut o, if o_count > 0 { n.to_f64() / o_count.to_f64() } else { 0.0 })
+        o.push(",\"avgRevenue\":")
+        push_json_f64(mut o, if o_count > 0 { round2(revenue / o_count.to_f64()) } else { 0.0 })
+        o.push("}")
+        out.push(o)
+    }
+    out.push("]")
+    out
+}
+
+pub fn handle_analytics_monthly(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let year = match field_of(obj, "year") {
+        .Some(v) => v_int_range(v, 2000, 2100)?
+        .None => fail err_400("Required")
+    }
+    let from = "${year}-01-01T00:00:00.000Z"
+    let to = "${year}-12-31T23:59:59.999Z"
+    let rows = db.query("SELECT created_at, total FROM sales WHERE created_at >= ${sql_text(from)} AND created_at <= ${sql_text(to)} AND status = 'completed'") catch { e => fail err_500(bsqlite.error_text(e)) }
+    let counts: Vec<i64> = []
+    let sums: Vec<f64> = []
+    for _i in 0..12 {
+        counts.push(0)
+        sums.push(0.0)
+    }
+    let zone = now_zone_offset_s()
+    for i in 0..rows.len() {
+        match parse_iso_ns(rs_str(rows, i, 0)) {
+            .Some(ts) => {
+                let dt = hb_local_dt(ts, zone)
+                let m = (dt.date.month.to_u64() - 1u64)
+                if m < 12u64 {
+                    counts[m] = counts[m] + 1
+                    sums[m] = sums[m] + rs_f64(rows, i, 1, 0.0)
+                }
+            }
+            .None => {}
+        }
+    }
+    let out = "["
+    for m in 0..12 {
+        if m > 0 { out.push(",") }
+        let revenue = round2(sums[m])
+        let o = "{\"month\":${m},\"sales\":${counts[m]},\"revenue\":"
+        push_json_f64(mut o, revenue)
+        o.push(",\"avgSales\":${counts[m]},\"avgRevenue\":")
+        push_json_f64(mut o, revenue)
+        o.push("}")
+        out.push(o)
+    }
+    out.push("]")
+    out
+}
+
+pub fn handle_analytics_hourly(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let from = match field_of(obj, "from") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let to = match field_of(obj, "to") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let rows = db.query("SELECT created_at, total FROM sales WHERE created_at >= ${sql_text(from)} AND created_at <= ${sql_text(to)} AND status = 'completed'") catch { e => fail err_500(bsqlite.error_text(e)) }
+    let counts: Vec<i64> = []
+    let sums: Vec<f64> = []
+    for _i in 0..24 {
+        counts.push(0)
+        sums.push(0.0)
+    }
+    let zone = now_zone_offset_s()
+    for i in 0..rows.len() {
+        match parse_iso_ns(rs_str(rows, i, 0)) {
+            .Some(ts) => {
+                let dt = hb_local_dt(ts, zone)
+                let h = dt.time.hour.to_u64()
+                if h < 24u64 {
+                    counts[h] = counts[h] + 1
+                    sums[h] = round2(sums[h] + rs_f64(rows, i, 1, 0.0))
+                }
+            }
+            .None => {}
+        }
+    }
+    let out = "["
+    for h in 0..24 {
+        if h > 0 { out.push(",") }
+        let o = "{\"hour\":${h},\"sales\":${counts[h]},\"revenue\":"
+        push_json_f64(mut o, sums[h])
+        o.push("}")
+        out.push(o)
+    }
+    out.push("]")
+    out
+}

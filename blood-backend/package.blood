@@ -1,0 +1,23 @@
+Package {
+    name: "inventory_blood_backend"
+    version: "0.1.0"
+    entry: "inventory_blood_backend.main"
+    caps: [.Clock, .Fs, .Net, .Env, .Stdio, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["wn_*"]
+        windows: Link {
+            c_sources: ["win_native.c"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE"]
+            libs: ["user32", "advapi32", "shell32", "comdlg32", "ole32", "oleaut32", "iphlpapi", "uuid", "gdi32"]
+        }
+    } }
+}

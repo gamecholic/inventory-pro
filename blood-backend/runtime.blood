@@ -1,0 +1,100 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  Shared process state: shutdown flag, listener details,
+//  updater progress and SSE notification fan-out.
+// ============================================================
+
+struct RuntimeState {
+    stop: bool
+    host: str
+    port: u16
+    progress: f64
+    shutdown_hook: bool
+    stop_delay_ms: u32
+}
+
+pub shareable service Runtime {
+    fn configure(port: u16, host: str)
+    fn request_stop()
+    fn request_stop_delayed(delay_ms: u32)
+    fn take_stop_delay() -> u32
+    fn stop_requested() -> bool
+    fn host() -> str
+    fn port() -> u16
+    fn set_progress(p: f64)
+    fn progress() -> f64
+    fn has_shutdown_hook() -> bool
+    fn set_shutdown_hook(on: bool)
+    fn publish_backup_event(msg: str)
+}
+
+pub layer Runtime.Memory: Runtime needs { http.SseHub } {
+    let st: std.sync.Mutex<RuntimeState> = std.sync.Mutex.new<RuntimeState>(RuntimeState {
+        stop: false
+        host: "127.0.0.1"
+        port: 5178u16
+        progress: 0.0
+        shutdown_hook: true
+        stop_delay_ms: 0u32
+    })
+
+    fn configure(port: u16, host: str) {
+        std.sync.Mutex.with<RuntimeState, ()>(st, { mut s: RuntimeState =>
+            s.port = port
+            s.host = host.clone()
+        })
+    }
+
+    fn request_stop() {
+        std.sync.Mutex.with<RuntimeState, ()>(st, { mut s: RuntimeState => s.stop = true })
+    }
+
+    fn request_stop_delayed(delay_ms: u32) {
+        std.sync.Mutex.with<RuntimeState, ()>(st, { mut s: RuntimeState =>
+            s.stop = true
+            s.stop_delay_ms = delay_ms
+        })
+    }
+
+    fn take_stop_delay() -> u32 {
+        std.sync.Mutex.with<RuntimeState, u32>(st, { mut s: RuntimeState =>
+            let d = s.stop_delay_ms
+            s.stop_delay_ms = 0u32
+            d
+        })
+    }
+
+    fn stop_requested() -> bool {
+        std.sync.Mutex.with<RuntimeState, bool>(st, { mut s: RuntimeState => s.stop })
+    }
+
+    fn host() -> str {
+        std.sync.Mutex.with<RuntimeState, str>(st, { mut s: RuntimeState => s.host.clone() })
+    }
+
+    fn port() -> u16 {
+        std.sync.Mutex.with<RuntimeState, u16>(st, { mut s: RuntimeState => s.port })
+    }
+
+    fn set_progress(p: f64) {
+        std.sync.Mutex.with<RuntimeState, ()>(st, { mut s: RuntimeState => s.progress = p })
+    }
+
+    fn progress() -> f64 {
+        std.sync.Mutex.with<RuntimeState, f64>(st, { mut s: RuntimeState => s.progress })
+    }
+
+    fn has_shutdown_hook() -> bool {
+        std.sync.Mutex.with<RuntimeState, bool>(st, { mut s: RuntimeState => s.shutdown_hook })
+    }
+
+    fn set_shutdown_hook(on: bool) {
+        std.sync.Mutex.with<RuntimeState, ()>(st, { mut s: RuntimeState => s.shutdown_hook = on })
+    }
+
+    fn publish_backup_event(msg: str) {
+        let payload = "{\"message\":${json_str(msg)}}"
+        let _ = http.SseHub.publish("backup-events", http.SseFrame.data(payload))
+    }
+}

@@ -4,28 +4,33 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
 
 ## 1. Stack
 
-- [DECIDED] Shell: Bun single-process server on Windows. `server/boot.ts` is
-  compiled by `scripts/build-app.ts` into the windowless `Inventory Pro.exe`
-  (Bun runtime, icon and version baked in); it serves the built renderer and
-  the API on `127.0.0.1:5178` (tries 5178–5188 for a free port) and opens the
-  app in a Chrome/Edge tab (`--new-tab`, default-browser fallback). With
-  Network access (LAN) enabled it binds `0.0.0.0` on the same port instead of
-  loopback (features §1.11). Inno Setup builds the per-user installer
-  (`scripts/build-installer.ts`, `packaging/inventory-pro.iss`) into
-  `%LOCALAPPDATA%\Programs\Inventory Pro`. The Electron runtime dependency is
-  gone; the `server/electron.ts` compatibility shim remains for `src/main/*`.
-  Linux is not currently shipped.
-- [DECIDED] Updates: installer-based (`server/updater.ts`). The app polls the
-  latest GitHub Release on launch, downloads the `Setup*.exe` asset and verifies
-  its SHA-256 from the release's `checksums.txt` before executing it (a release
-  without a checksum entry is refused). The installer runs silently and
-  relaunches the app from its `[Run]` entry gated on `INVENTORY_RELAUNCH`; the
-  successor reclaims the old port when it can (20 s wait) and opens no second
-  tab; otherwise it takes a new port and opens one. The previous exe is
-  kept as `<exe>.old` for rollback until the next launch deletes it. Releases
-  are cut by `.github/workflows/release.yml` (verify:fast, version bump,
-  installer, checksums, tag + Release assets). Download progress is
-  polled from the server; `scripts/mock-updater-server.mjs` +
+- [DECIDED] Shell: standalone Blood 0.0.23 native Windows server in
+  `blood-backend/`. `scripts/build-app.ts` builds the renderer, compiles
+  `blood-backend/main.blood` with `blood build --release` into the windowless
+  `Inventory Pro.exe` (PE subsystem switched to GUI in the build script; ~8 MB,
+  no Node/Bun/Electron runtime on the shop PC), copies `out/web` beside it and
+  runs the Inno Setup packager (`scripts/build-installer.ts`,
+  `packaging/inventory-pro.iss`) into `%LOCALAPPDATA%\Programs\Inventory Pro`.
+  The exe serves the renderer and the API on `127.0.0.1:5178` (tries
+  5178–5188 for a free port) and opens the app in a Chrome/Edge tab
+  (`--new-tab`, default-browser fallback). With Network access (LAN) enabled
+  it binds `0.0.0.0` on the same port instead of loopback (features §1.11).
+  The native shim in `win_native.c` + `win.blood` supplies Win32 dialogs,
+  shell open, spawn, autostart, firewall, LAN IP and process helpers. The Bun
+  server in `server/` remains as the compatibility/test reference and the
+  Electron shim for `src/main/*`. Linux is not currently shipped.
+- [DECIDED] Updates: installer-based (`blood-backend/updater.blood`, keeping
+  the contract of `server/updater.ts`). The app polls the latest GitHub Release
+  on launch, downloads the `Setup*.exe` asset and verifies its SHA-256 from the
+  release's `checksums.txt` before executing it (a release without a checksum
+  entry is refused). The installer runs silently and relaunches the app from
+  its `[Run]` entry gated on `INVENTORY_RELAUNCH`; the successor reclaims the
+  old port when it can (20 s wait) and opens no second tab; otherwise it takes
+  a new port and opens one. The previous exe is kept as `<exe>.old` for
+  rollback until the next launch deletes it. Releases are cut by
+  `.github/workflows/release.yml` (verify:fast, Blood 0.0.23 + LLVM install,
+  version bump, installer, checksums, tag + Release assets). Download
+  progress is polled from the server; `scripts/mock-updater-server.mjs` +
   `INVENTORY_UPDATE_API_URL` provide a local update endpoint for testing.
 - [DECIDED] Frontend: Vite + React + TypeScript + React Router (8 routes, lazy
   loaded with a skeleton fallback) + Zustand (ephemeral: cart,
@@ -33,14 +38,15 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
   page/filter, invalidate on mutations). The renderer calls `window.api.*`,
   installed by `renderer/lib/http-api.ts`, which POSTs `/api/<channel>`. i18n
   en/tr; theme by next-themes (class on `<html>`, choice in Settings > General).
-- [DECIDED] DB: SQLite file per shop via `bun:sqlite`, Drizzle ORM + migrations
-  run at boot. WAL, `synchronous=NORMAL`, 8000 KiB page cache, 64 MB mmap,
-  `temp_store=MEMORY`, `busy_timeout=5000`, `foreign_keys=ON`, 64 MB journal
-  size limit. Sale completion = one transaction
-  (insert sale + lines, decrement stock). Cost-averaging (§5.3) and all
-  analytics are computed server-side. Migration `0008` adds the reporting
-  indexes (expenses date, products archived_at, sale_items product,
-  sales status+created_at, stock_adjustments created_at).
+- [DECIDED] DB: SQLite file per shop, same schema and file for both backends.
+  The Blood backend uses `bsqlite` (`blood-backend/db.blood`), applies the
+  schema with `CREATE TABLE/INDEX IF NOT EXISTS` when a database is opened and
+  sets WAL, `synchronous=NORMAL`, 8000 KiB page cache, `busy_timeout=5000` and
+  `foreign_keys=ON` (`temp_store=MEMORY` is refused by bsqlite; mmap/journal
+  size pragmas are not set). The Bun reference still uses `bun:sqlite`, Drizzle
+  ORM + migrations (`drizzle/`, migration `0008` adds the reporting indexes).
+  Sale completion = one transaction (insert sale + lines, decrement stock).
+  Cost-averaging (§5.3) and all analytics are computed server-side.
 - [DECIDED] PWA: `renderer/public/manifest.webmanifest` + generated `web/sw.js`
   (from `renderer/pwa/sw.js`, cache id = package version, written by
   `vite.web.config.ts`). The worker caches the app shell and hashed
@@ -52,31 +58,42 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
   Screen (standalone over HTTP); Android falls back to a browser shortcut.
   `components/install-hint.tsx` shows a one-time iOS Safari hint (Share → Add
   to Home Screen), stored in localStorage and hidden in standalone mode. The
-  window talks to the same local server: no shop data is cached, and the Bun
-  process must be running.
+  window talks to the same local server: no shop data is cached, and the
+  backend process must be running.
 - [DECIDED] Validation: Zod schemas in `shared/` for forms + API payloads, both
   sides. A handler that throws `ZodError` answers 400 with the first issue;
   unknown channels 404; other failures 500 with the message.
-- [DECIDED] Backup: ExcelJS + JSON dump in `main/db/` (§9.4); hourly scheduled
-  Excel (`main/scheduledBackup.ts`, started by `server/boot.ts`, features
-  §1.8); sidebar quick backup (§1.9); Windows-shell sync badge reader
-  (`main/db/backupStatus.ts`). Import replaces data after confirm + reload. The
-  old-app Excel import (`main/db/legacyExcel.ts`) maps legacy sheets/columns
-  onto the same backup contract, then reuses `replaceAll()`.
+- [DECIDED] Backup: JSON dump plus native XLSX writer/reader in the Blood
+  backend (`blood-backend/backup.blood`, `excel.blood`, `zip.blood` — stored
+  ZIP + CRC32 + inline-string cells, nine sheets: Settings, Categories,
+  Suppliers, Products, Sales, SaleItems, ExpenseCategories, Expenses,
+  StockAdjustments), features §9.4; hourly scheduled Excel via the server
+  ticker (`blood-backend/app_server.blood` `AppTicker` + `backup_status.blood`,
+  features §1.8); sidebar quick backup (§1.9); Windows-shell sync badge reader
+  (`backup_status.blood`). Import replaces data after confirm + reload. The
+  old-app Excel import (`blood-backend/legacy.blood`) maps legacy
+  sheets/columns onto the same backup contract, then reuses `replaceAll()`.
+  The Bun reference still uses ExcelJS in `src/main/db/`.
 - [DECIDED] Print: one HTML receipt template shared by POS (§3.11) and Sales
   History (§6.4) → `window.print()` in the browser tab; print CSS lives in
   `index.css`. No thermal printing.
 - [DECIDED] Tests: `vitest` for `src/shared` + renderer libs (`npm test`);
   `bun test` for DB, server and the `POST /api/<channel>` contract
   (`npm run test:bun`) against `:memory:`/temp SQLite with the `electron` module
-  aliased to `server/electron.ts` (`tsconfig.bun.json`); Playwright for E2E
-  (`npm run test:e2e`) against a real Bun server. `e2e/fixtures.ts` spawns one
-  isolated server + temp `INVENTORY_DATA_DIR` per spec file on a random port
-  (`INVENTORY_NO_OPEN=1`, `HMR=0`), navigates `page` to it, and fails the test
-  on uncaught `pageerror`/React `console.error`. It never reuses a running app.
-  `npm run verify:fast` = typecheck + lint + both unit suites; `npm run verify`
-  adds the web build + Playwright. `.husky/pre-push` runs it on every
-  `git push`; the release workflow re-checks with `verify:fast` (no browser).
+  aliased to `server/electron.ts` (`tsconfig.bun.json`); `blood test` for the
+  Blood backend (`blood-backend/*_tests.blood`: handlers, static path rules,
+  math/validators, updater checksum parsing, JSON/Excel backup round-trips,
+  legacy workbook mapping; uses `INVENTORY_TEST_DB` or
+  `blood-backend/../databasetest/inventory.db`); Playwright for E2E
+  (`npm run test:e2e`) against the Bun reference server. `e2e/fixtures.ts`
+  spawns one isolated server + temp `INVENTORY_DATA_DIR` per spec file on a
+  random port (`INVENTORY_NO_OPEN=1`, `HMR=0`), navigates `page` to it, and
+  fails the test on uncaught `pageerror`/React `console.error`. It never
+  reuses a running app. `npm run verify:fast` = typecheck + lint + both unit
+  suites; `npm run verify` adds the web build + Playwright. `.husky/pre-push`
+  runs it on every `git push`; the release workflow re-checks with
+  `verify:fast` (no browser) and builds `app:installer` with the Blood
+  toolchain.
 - [DECIDED] Dates at API boundary: every request/response carries dates as
   ISO8601 UTC strings (`z.string().datetime()`). Renderer converts Date/preset →
   ISO at the edge via `shared/dates.toISO()`; server parses/stores/filters in
@@ -86,7 +103,15 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
 ## 2. Layout
 
 ```
-server/{boot,index,electron,updater,dialogs}.ts   Bun process: boot/serve/update,
+blood-backend/{main,boot,runtime,app_server,web,win_native.c,win.blood,
+         handlers*,handlers_catalog,handlers_expenses,handlers_analytics_*,
+         handlers_lifecycle,settings,db,util,backup,backup_status,zip,excel,
+         legacy,updater}.blood|.c               Blood native backend: HTTP/SSE
+                                                  Exchange, Win32 shim, all
+                                                  /api channels, backup/Excel,
+                                                  updater, boot/lifecycle
+blood-backend/*_tests.blood                       blood test suites
+server/{boot,index,electron,updater,dialogs}.ts   Bun reference: boot/serve/update,
                                                   native dialogs, electron shim
 src/main/{autostart,scheduledBackup}.ts           Run-key sync, hourly Excel timer
 src/main/db/{client,schema,settingsStore,analytics,movements,backup,backupStatus,
@@ -105,17 +130,29 @@ scripts/{build-app,build-installer,mock-updater-server.mjs,enable-lan.*,
 packaging/{inventory-pro.iss,icon.ico}
 ```
 
-Runtime files: the install folder holds `Inventory Pro.exe`, `web/`
-(renderer build), `drizzle/` (migrations) and the LAN/server helper scripts.
-The database, backups and `launcher.log` live in `%APPDATA%\Inventory Pro`
-(overridable with `INVENTORY_DATA_DIR`). A custom database folder is remembered
-in `db-location.json` beside the exe (repo root when running from source); the
+Runtime files: the install folder holds `Inventory Pro.exe` (Blood release
+build), `vcruntime140.dll` (app-local VC runtime redistributable; the exe
+imports it and fresh Windows 10 does not include it), `web/` (renderer build),
+`icon.ico` and the optional LAN/server helper scripts. The app needs x64
+Windows 10+ and a modern browser (Chrome, or Chromium Edge; a fresh Windows 10
+has one via updates) - no Node/Bun/.NET/VC++ Redistributable install. The
+database, backups and `launcher.log` live in
+`%LOCALAPPDATA%\Inventory Pro` (overridable with `INVENTORY_DATA_DIR`); when
+`%LOCALAPPDATA%\Inventory Pro\inventory.db` does not exist and an older
+`%APPDATA%\Inventory Pro\inventory.db` does, that existing shop folder is used
+instead so upgrades keep their data and default backup folder. `launcher.log`
+stays in `%APPDATA%\Inventory Pro`. A custom database folder is remembered in
+`db-location.json` beside the exe (repo root when running from source); the
 pointer is read on each database-dir call and applied at boot.
 
 ## 3. Separation (enforced)
 
-- Single Bun build: `scripts/build-app.ts` compiles `server/boot.ts` → exe and
-  copies `out/web/`, `drizzle/` and the helper scripts beside it. ESLint
+- Single native build: `scripts/build-app.ts` builds `out/web`, compiles
+  `blood-backend/main.blood` with Blood release mode into
+  `dist/app/Inventory Pro.exe`, switches the PE subsystem to Windows GUI, and
+  copies `out/web/`, `icon.ico`, the app-local `vcruntime140.dll` (from the
+  VS Build Tools redist, or `VCRUNTIME140_DLL`) and the helper scripts beside
+  it. ESLint
   `no-restricted-imports` blocks renderer → `main/*`.
 - Renderer never imports `main/*`, `fs`, DB or ExcelJS (ESLint). Shop data goes
   through `window.api.*` (typed by `shared/api-surface.ts`); direct network calls
@@ -123,19 +160,26 @@ pointer is read on each database-dir call and applied at boot.
   `lib/restart.ts`, the LAN-info fetch and the `App.tsx` SSE watch).
 - Contracts first: channel names + Zod input schemas in `shared/api.ts`, typed
   surface in `shared/api-surface.ts`, then the handler in
-  `main/ipc/<domain>.ts` (registered via the `server/electron.ts` shim in
-  `server/index.ts`), then the renderer hook. No `any` across the boundary.
+  `main/ipc/<domain>.ts` (Bun reference, registered via the
+  `server/electron.ts` shim in `server/index.ts`) and the matching Blood
+  handler in `blood-backend/handlers*.blood`, then the renderer hook. No `any`
+  across the boundary.
 - HTTP: `POST /api/<channel>` with `{ payload }`; `GET /api/health` (pid,
   version — used by single-instance detection and the restart watch);
   `GET /api/network-info` (LAN IP, port, bind state, URL); `GET
-  /api/backup-events` (SSE for scheduled-backup failures, 15 s heartbeat,
-  idle timeout disabled in `Bun.serve`).
-- Static serving: `out/web` in dev, `web/` beside the exe when packaged.
-  Precompressed `.br`/`.gz` twins are content-negotiated; hashed `assets/` are
-  immutable for a year, the HTML shell is `no-store`, `sw.js` and the manifest
-  are `no-cache` (updates must be noticed), and unknown extension-less paths
-  fall back to the SPA shell (`HashRouter`). The manifest is served as
-  `application/manifest+json`.
+  /api/backup-events` (SSE for scheduled-backup failures, 15 s heartbeat).
+  The Blood implementation uses the `http` package Exchange/SSE hub
+  (`blood-backend/app_server.blood`): all 75 `shared/api.ts` channels plus the
+  internal `app:stop`, Zod-compatible 400 validation messages, unknown channel
+  404, non-POST 405 `Use POST`, 500 plain-text runtime errors.
+- Static serving: `out/web` in dev (`INVENTORY_WEB_ROOT`/`WEB_ROOT`), `web/`
+  beside the exe when packaged. Blood's `web.blood` serves GET/HEAD itself with
+  precompressed `.br`/`.gz` content negotiation; hashed `assets/` are immutable
+  for a year, the HTML shell is `no-store`, `sw.js` and the manifest are
+  `no-cache` (updates must be noticed), and unknown extension-less paths fall
+  back to the SPA shell (`HashRouter`). The manifest is served as
+  `application/manifest+json`; traversal attempts and missing extension files
+  stay 404.
 - Settings live in a `settings` key-value table (one JSON row per section),
   merged over `shared/settings.ts` defaults. Stored legacy flags are migrated on
   read (`backupOnClose` / `autoBackup` → `scheduledBackup`, `startMaximized`
@@ -177,9 +221,15 @@ the address. It is documented to the user and must stay opt-in.
   no console window from the installed GUI exe) and then shuts down gracefully
   after the HTTP answer. The relaunch comes back on the same port and opens no
   second tab: the successor gets `INVENTORY_RELAUNCH=1` + `INVENTORY_RELAUNCH_PORT`
-  (from `server/index.ts` for a restart, from the installer's `[Run]` entry for
-  an install — `server/updater.ts` passes them to Setup.exe), and
-  `server/boot.ts` honours them.
+  (from `blood-backend/handlers_lifecycle.blood` / `server/index.ts` for a
+  restart, from the installer's `[Run]` entry for an install —
+  `blood-backend/updater.blood` / `server/updater.ts` pass them to Setup.exe),
+  plus `INVENTORY_RELAUNCH_PID` on the Blood restart path so it waits for the
+  old process to exit before reading the settings DB, and `main.blood` /
+  `boot.blood` (or `server/boot.ts`) honour them. Boot retries the settings
+  read briefly when SQLite is still locked by the draining old process instead
+  of falling back to defaults (which would silently bind `127.0.0.1` and drop
+  LAN access until the exe is killed and relaunched).
 - Reports: extra insight reports beside the spec's 5 (§8) — reorder, dead stock,
   basket, discounts, card fees, frequently bought together, low margin, stock
   value by category/supplier, and year-over-year (own year picker; revenue and
@@ -197,16 +247,17 @@ the address. It is documented to the user and must stay opt-in.
   `inventory-YYYY-MM-DD-HHMM.xlsx` naming and one-file-per-day retention as
   scheduled backups, with no dialog. The sidebar reports the newest Excel
   backup's name and cloud state from the Windows shell overlay index
-  (`SHGetFileInfoW` + `SHGFI_OVERLAYINDEX`, through PowerShell from the Bun
-  server) compared with a file that has not changed for 10 minutes. No cloud API
+  (`SHGetFileInfoW` + `SHGFI_OVERLAYINDEX` in `win_native.c`; PowerShell from
+  the Bun reference) compared with a file that has not changed for 10 minutes. No cloud API
   or account is contacted, and an absent badge is reported as unavailable rather
   than guessed. File badges are painted by provider shell extensions, not a
   queryable cloud API, so the state is only as current as Explorer's.
 - LAN sharing (features §1.11): `Network access (LAN)` switch, LAN URL + QR code,
-  a UAC firewall helper for TCP 5178 (`scripts/enable-lan.ps1`, bundled beside
-  the exe), and an automatic server restart when the setting changes. The host
-  binds `0.0.0.0` instead of `127.0.0.1`; the LAN IP prefers `192.168.*` >
-  `10.*` > `172.16–31.*`. No account, relay or cloud.
+  a UAC firewall helper for TCP 5178 (the exe self-elevates with
+  `--add-firewall-rule --port N`; `scripts/enable-lan.ps1` remains the fallback
+  when bundled beside the exe), and an automatic server restart when the
+  setting changes. The host binds `0.0.0.0` instead of `127.0.0.1`; the LAN IP
+  prefers `192.168.*` > `10.*` > `172.16–31.*`. No account, relay or cloud.
 - `Start with Windows` (features §9.1) replaces the old Electron
   `startMaximized` flag: per-user `HKCU\...\Run` value pointing at the installed
   exe, reconciled at every launch by `src/main/autostart.ts`.
@@ -215,11 +266,13 @@ the address. It is documented to the user and must stay opt-in.
   `Inventory Pro.exe --restart | --stop` and the bundled
   `server-control.bat` / `server-restart.bat` provide the same control outside
   the app.
-- Native file/folder dialogs come from `server/dialogs.ts` (PowerShell +
-  WinForms, `-EncodedCommand`, foreground + start-folder handling) because a
-  browser cannot return an absolute path. Deterministic file operations
-  (exports, imports, folder pickers) still show Windows dialogs; there are no
-  browser file inputs.
+- Native file/folder dialogs come from the Win32 shim (`win_native.c` +
+  `win.blood` in Blood, using `GetOpenFileNameW`/`GetSaveFileNameW` and
+  `SHBrowseForFolderW`; the Bun reference in `server/dialogs.ts` uses
+  PowerShell + WinForms) because a browser cannot return an absolute path.
+  Deterministic file operations (exports, imports, folder pickers) still show
+  Windows dialogs; there are no browser file inputs (`INVENTORY_TEST_DIALOG_RESPONSE`
+  is a test-only hook).
 
 ## 6. Legacy import mapping (old-app Excel → current DB)
 
@@ -232,37 +285,43 @@ the address. It is documented to the user and must stay opt-in.
 
 ## 7. Runtime and operations
 
-Start-up order in `server/boot.ts`:
+Start-up order in `blood-backend/main.blood` (Bun reference `server/boot.ts`):
 
-1. Clean leftover installer temp files and `<exe>.old` from a previous update.
+1. Handle `--add-firewall-rule --port N` (netsh rule for TCP N, then exit).
 2. Handle `--restart` / `--stop` (stop the running instance, then exit or
    continue).
-3. Resolve migrations (`INVENTORY_DRIZZLE_DIR`, else `drizzle/` beside the exe).
-4. Read `general.networkAccess` to choose the bind host (`0.0.0.0` / loopback).
-5. Reconcile the Start-with-Windows Run entry with `general.autoStartOnLogin`
-   (non-fatal).
-6. Pick the port: a relaunch waits for its old port up to 20 s; otherwise scan
-   5178–5188 for a healthy instance (reopen its tab and exit) or a free port.
-7. Start the HTTP server, wire update progress, start the hourly backup timer.
-8. Open a Chrome/Edge tab (skipped on a relaunch that reclaimed its port).
+3. Clean leftover installer temp files and `<exe>.old` from a previous update.
+4. Pick the port: a relaunch waits for its old port up to 20 s, then for the
+   old pid (`INVENTORY_RELAUNCH_PID`) up to 10 s before reading settings; an
+   explicit `PORT` is reused if healthy or free; otherwise scan 5178–5188 for a
+   healthy instance (reopen its tab and exit) or a free port.
+5. Read `general.networkAccess` to choose the bind host (`0.0.0.0` /
+   loopback), retrying briefly if the draining old process still holds the
+   settings database. Reconcile the Start-with-Windows Run entry with
+   `general.autoStartOnLogin` (non-fatal).
+6. Open the SQLite database (same schema with `IF NOT EXISTS`; no runtime
+   migrations), start the Exchange HTTP server + SSE hub + ticker, which also
+   runs the hourly backup check.
+7. Open a Chrome/Edge tab (skipped on a relaunch that reclaimed its port).
 
 Environment variables (development/testing; the installed app needs none):
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `PORT` | `5178` | First HTTP port tried (range is `PORT`…`PORT+10`) |
+| `PORT` | unset | Explicit HTTP port to try first (range is `PORT`…`PORT+10`) |
 | `HOST` | from `networkAccess` | Override the bind address |
 | `VITE_PORT` | `5173` | HMR dev server |
 | `HMR` | unset | `0` disables Vite HMR and serves `out/web` statically |
-| `WEB_ROOT` | `out/web` or `web/` beside the exe | Renderer build to serve |
-| `INVENTORY_DATA_DIR` | `%APPDATA%\Inventory Pro` | DB, backups, logs |
-| `INVENTORY_DRIZZLE_DIR` | `drizzle/` beside the exe | Migrations |
+| `INVENTORY_WEB_ROOT`, `WEB_ROOT` | `web/` beside the exe, else `out/web` | Renderer build to serve |
+| `INVENTORY_DATA_DIR` | `%LOCALAPPDATA%\Inventory Pro` (existing `%APPDATA%\Inventory Pro` reused) | DB and default backups |
+| `INVENTORY_DRIZZLE_DIR` | `drizzle/` beside the exe | Bun reference only |
 | `INVENTORY_UPDATE_API_URL` | GitHub `releases/latest` | Local updater mock |
 | `INVENTORY_NO_OPEN` | unset | `1` skips opening a browser (headless E2E) |
 | `INVENTORY_TEST_DIALOG_RESPONSE` | unset | Test hook: canned path for `showNativeDialog()` (empty string = Cancel) — never set by the app |
 | `INVENTORY_RELAUNCH`, `INVENTORY_RELAUNCH_PORT` | unset | Internal restart/install handover |
+| `INVENTORY_RELAUNCH_PID` | unset | Internal: pid of the restarting old process to wait for before reading settings |
 
 Logs go to `%APPDATA%\Inventory Pro\launcher.log` (the exe has no console);
 fatal start-up errors also show a Windows message box. The single instance is
 detected through `/api/health`; `--restart`/`--stop` stop it gracefully through
-`/api/app:stop` and fall back to `taskkill` after a timeout.
+`/api/app:stop` and fall back to terminating the pid after 4 s.

@@ -1,0 +1,332 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  Pair / margin / year-over-year analytics.
+// ============================================================
+
+fn hb2_str_cmp(a: str, b: str) -> i32 {
+    let na = a.len()
+    let nb = b.len()
+    let n = if na < nb { na } else { nb }
+    for i in 0..n {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        if x < y { return -1 }
+        if x > y { return 1 }
+    }
+    if na < nb { return -1 }
+    if na > nb { return 1 }
+    0
+}
+
+fn hb2_find_key(keys: Vec<str>, key: str) -> i64 {
+    for i in 0..keys.len() {
+        if keys[i] == key { return i.to_i64() }
+    }
+    -1
+}
+
+pub fn handle_analytics_affinity(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let from = match field_of(obj, "from") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let to = match field_of(obj, "to") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let limit = match field_of(obj, "limit") {
+        .Some(v) => v_int_range(v, 1, 50)?
+        .None => 10
+    }
+    let sales = db.query("SELECT id FROM sales WHERE created_at >= ${sql_text(from)} AND created_at <= ${sql_text(to)} AND status = 'completed'") catch { e => fail err_500(bsqlite.error_text(e)) }
+    let total_sales = sales.len().to_i64()
+    if total_sales == 0 { return "[]" }
+    let keys: Vec<str> = []
+    let names: Vec<str> = []
+    let pids: Vec<i64> = []
+    let has_pids: Vec<bool> = []
+    let pair_ka: Vec<str> = []
+    let pair_kb: Vec<str> = []
+    let pair_counts: Vec<i64> = []
+    for si in 0..sales.len() {
+        let sid = rs_i64(sales, si, 0, 0)
+        let items = db.query("SELECT product_id, product_name FROM sale_items WHERE sale_id = ${sid}") catch { e => fail err_500(bsqlite.error_text(e)) }
+        let sale_keys: Vec<str> = []
+        for ii in 0..items.len() {
+            let pid_opt = rs_opt_i64(items, ii, 0)
+            let pname = rs_str(items, ii, 1)
+            let pid_part = match pid_opt {
+                .Some(n) => "${n}"
+                .None => "x"
+            }
+            let key = "${pid_part}::${pname}"
+            if hb2_find_key(sale_keys, key) >= 0 { continue }
+            sale_keys.push(key.clone())
+            if hb2_find_key(keys, key) < 0 {
+                keys.push(key.clone())
+                names.push(pname.clone())
+                match pid_opt {
+                    .Some(n) => {
+                        pids.push(n)
+                        has_pids.push(true)
+                    }
+                    .None => {
+                        pids.push(0)
+                        has_pids.push(false)
+                    }
+                }
+            }
+        }
+        let n = if sale_keys.len() > 50u64 { 50u64 } else { sale_keys.len() }
+        for a in 0..n {
+            let kb = a + 1u64
+            while kb < n {
+                let ka_s = sale_keys[a]
+                let kb_s = sale_keys[kb]
+                let lo = if hb2_str_cmp(ka_s, kb_s) <= 0 { ka_s } else { kb_s }
+                let hi = if hb2_str_cmp(ka_s, kb_s) <= 0 { kb_s } else { ka_s }
+                let p = -1i64
+                for pi in 0..pair_ka.len() {
+                    if pair_ka[pi] == lo && pair_kb[pi] == hi {
+                        p = pi.to_i64()
+                        break
+                    }
+                }
+                if p >= 0 {
+                    pair_counts[p.to_u64()] = pair_counts[p.to_u64()] + 1
+                } else {
+                    pair_ka.push(lo.clone())
+                    pair_kb.push(hi.clone())
+                    pair_counts.push(1)
+                }
+                kb += 1
+            }
+        }
+    }
+    let entries: Vec<SortEntry> = []
+    for pi in 0..pair_ka.len() {
+        let la = hb2_find_key(keys, pair_ka[pi])
+        let lb = hb2_find_key(keys, pair_kb[pi])
+        if la < 0 || lb < 0 { continue }
+        let ai = la.to_u64()
+        let bi = lb.to_u64()
+        let together = pair_counts[pi]
+        let o = "{\"aProductId\":"
+        if has_pids[ai] {
+            push_json_opt_i64(mut o, .Some(pids[ai]))
+        } else {
+            push_json_opt_i64(mut o, .None)
+        }
+        o.push(",\"aName\":${json_str(names[ai])},\"bProductId\":")
+        if has_pids[bi] {
+            push_json_opt_i64(mut o, .Some(pids[bi]))
+        } else {
+            push_json_opt_i64(mut o, .None)
+        }
+        o.push(",\"bName\":${json_str(names[bi])},\"together\":${together},\"support\":")
+        push_json_f64(mut o, if total_sales > 0 { together.to_f64() / total_sales.to_f64() * 100.0 } else { 0.0 })
+        o.push("}")
+        entries.push(SortEntry { key: together.to_f64(), json: o })
+    }
+    sorted_json_desc(entries, limit.to_u64())
+}
+
+pub fn handle_analytics_low_margin(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let from = match field_of(obj, "from") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let to = match field_of(obj, "to") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let threshold = match field_of(obj, "threshold") {
+        .Some(v) => v_min_f64(v, 0.0)?
+        .None => 20.0
+    }
+    if threshold > 100.0 { fail err_400("Number must be less than or equal to 100") }
+    let limit = match field_of(obj, "limit") {
+        .Some(v) => v_int_range(v, 1, 50)?
+        .None => 20
+    }
+    let sale_rows = db.query("SELECT id, subtotal, discount FROM sales WHERE created_at >= ${sql_text(from)} AND created_at <= ${sql_text(to)} AND status = 'completed'") catch { e => fail err_500(bsqlite.error_text(e)) }
+    if sale_rows.len() == 0 { return "[]" }
+    let agg_keys: Vec<str> = []
+    let agg_names: Vec<str> = []
+    let agg_pids: Vec<i64> = []
+    let agg_has_pid: Vec<bool> = []
+    let agg_qty: Vec<f64> = []
+    let agg_gross: Vec<f64> = []
+    let agg_disc: Vec<f64> = []
+    let agg_cost: Vec<f64> = []
+    for si in 0..sale_rows.len() {
+        let sid = rs_i64(sale_rows, si, 0, 0)
+        let subtotal = rs_f64(sale_rows, si, 1, 0.0)
+        let discount = rs_f64(sale_rows, si, 2, 0.0)
+        let items = db.query("SELECT product_id, product_name, qty, line_total, unit_cost FROM sale_items WHERE sale_id = ${sid}") catch { e => fail err_500(bsqlite.error_text(e)) }
+        for ii in 0..items.len() {
+            let pid_opt = rs_opt_i64(items, ii, 0)
+            let pname = rs_str(items, ii, 1)
+            let qty = rs_f64(items, ii, 2, 0.0)
+            let line_total = rs_f64(items, ii, 3, 0.0)
+            let unit_cost = rs_f64(items, ii, 4, 0.0)
+            let line_discount = if subtotal > 0.0 { discount * (line_total / subtotal) } else { 0.0 }
+            let pid_part = match pid_opt {
+                .Some(n) => "${n}"
+                .None => "x"
+            }
+            let key = "${pid_part}::${pname}"
+            let idx = hb2_find_key(agg_keys, key)
+            if idx < 0 {
+                agg_keys.push(key.clone())
+                agg_names.push(pname.clone())
+                match pid_opt {
+                    .Some(n) => {
+                        agg_pids.push(n)
+                        agg_has_pid.push(true)
+                    }
+                    .None => {
+                        agg_pids.push(0)
+                        agg_has_pid.push(false)
+                    }
+                }
+                agg_qty.push(0.0)
+                agg_gross.push(0.0)
+                agg_disc.push(0.0)
+                agg_cost.push(0.0)
+                idx = (agg_keys.len() - 1u64).to_i64()
+            }
+            let u = idx.to_u64()
+            agg_qty[u] = agg_qty[u] + qty
+            agg_gross[u] = round2(agg_gross[u] + line_total)
+            agg_disc[u] = round2(agg_disc[u] + line_discount)
+            agg_cost[u] = round2(agg_cost[u] + qty * unit_cost)
+        }
+    }
+    let entries: Vec<SortEntry> = []
+    for i in 0..agg_keys.len() {
+        let gross_revenue = round2(agg_gross[i])
+        let disc = round2(agg_disc[i])
+        let net_revenue = round2(gross_revenue - disc)
+        let cost = round2(agg_cost[i])
+        let profit = round2(net_revenue - cost)
+        let margin = margin_of(profit, net_revenue)
+        if margin >= threshold { continue }
+        let o = "{\"productId\":"
+        if agg_has_pid[i] {
+            push_json_opt_i64(mut o, .Some(agg_pids[i]))
+        } else {
+            push_json_opt_i64(mut o, .None)
+        }
+        o.push(",\"name\":${json_str(agg_names[i])},\"quantity\":")
+        push_json_f64(mut o, agg_qty[i])
+        o.push(",\"grossRevenue\":")
+        push_json_f64(mut o, gross_revenue)
+        o.push(",\"discount\":")
+        push_json_f64(mut o, disc)
+        o.push(",\"netRevenue\":")
+        push_json_f64(mut o, net_revenue)
+        o.push(",\"cost\":")
+        push_json_f64(mut o, cost)
+        o.push(",\"profit\":")
+        push_json_f64(mut o, profit)
+        o.push(",\"margin\":")
+        push_json_f64(mut o, margin)
+        o.push("}")
+        entries.push(SortEntry { key: margin, json: o })
+    }
+    ha_sorted_json_asc(entries, limit.to_u64())
+}
+
+fn hb2_comp_json(revenue: f64, profit: f64, prev_revenue: f64, prev_profit: f64) -> str {
+    let rev_delta = round2(revenue - prev_revenue)
+    let prof_delta = round2(profit - prev_profit)
+    let rev_pct: Option<f64> = if prev_revenue > 0.0 { .Some((rev_delta / prev_revenue) * 100.0) } else { .None }
+    let prof_pct: Option<f64> = if prev_profit > 0.0 { .Some((prof_delta / prev_profit) * 100.0) } else { .None }
+    let o = "{\"revenue\":"
+    push_json_f64(mut o, revenue)
+    o.push(",\"profit\":")
+    push_json_f64(mut o, profit)
+    o.push(",\"prevRevenue\":")
+    push_json_f64(mut o, prev_revenue)
+    o.push(",\"prevProfit\":")
+    push_json_f64(mut o, prev_profit)
+    o.push(",\"revenueDelta\":")
+    push_json_f64(mut o, rev_delta)
+    o.push(",\"revenueDeltaPct\":")
+    push_json_opt_f64(mut o, rev_pct)
+    o.push(",\"profitDelta\":")
+    push_json_f64(mut o, prof_delta)
+    o.push(",\"profitDeltaPct\":")
+    push_json_opt_f64(mut o, prof_pct)
+    o.push("}")
+    o
+}
+
+pub fn handle_analytics_year_comparison(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let year = match field_of(obj, "year") {
+        .Some(v) => v_int_range(v, 2000, 2100)?
+        .None => fail err_400("Required")
+    }
+    let prev_year = year - 1
+    let zone = now_zone_offset_s()
+    let from = to_iso_ms((hb_days(prev_year, 1, 1) * 86400 - zone) * 1000000000)
+    let to = to_iso_ms((hb_days(year + 1, 1, 1) * 86400 - zone) * 1000000000)
+    let sql = "SELECT s.id, s.created_at, s.total, COALESCE(SUM(si.qty * si.unit_cost), 0) FROM sales s LEFT JOIN sale_items si ON si.sale_id = s.id WHERE s.created_at >= ${sql_text(from)} AND s.created_at < ${sql_text(to)} AND s.status = 'completed' GROUP BY s.id, s.created_at, s.total"
+    let rows = db.query(sql) catch { e => fail err_500(bsqlite.error_text(e)) }
+    let cur_rev: Vec<f64> = []
+    let cur_prof: Vec<f64> = []
+    let prev_rev: Vec<f64> = []
+    let prev_prof: Vec<f64> = []
+    for _i in 0..12 {
+        cur_rev.push(0.0)
+        cur_prof.push(0.0)
+        prev_rev.push(0.0)
+        prev_prof.push(0.0)
+    }
+    for i in 0..rows.len() {
+        let total = rs_f64(rows, i, 2, 0.0)
+        let cost = rs_f64(rows, i, 3, 0.0)
+        match parse_iso_ns(rs_str(rows, i, 1)) {
+            .Some(ts) => {
+                let dt = hb_local_dt(ts, zone)
+                let m = (dt.date.month.to_u64() - 1u64)
+                if m >= 12u64 { continue }
+                if dt.date.year.to_i64() == year {
+                    cur_rev[m] = round2(cur_rev[m] + total)
+                    cur_prof[m] = round2(cur_prof[m] + total - cost)
+                } else {
+                    prev_rev[m] = round2(prev_rev[m] + total)
+                    prev_prof[m] = round2(prev_prof[m] + total - cost)
+                }
+            }
+            .None => {}
+        }
+    }
+    let rows_json = "["
+    let sum_cur_rev = 0.0
+    let sum_cur_prof = 0.0
+    let sum_prev_rev = 0.0
+    let sum_prev_prof = 0.0
+    for i in 0..12 {
+        if i > 0 { rows_json.push(",") }
+        let row = "{\"month\":${i + 1},"
+        let comp = hb2_comp_json(cur_rev[i], cur_prof[i], prev_rev[i], prev_prof[i])
+        // comp starts with '{'; splice its fields after month.
+        row.push(comp[1..comp.len()].clone())
+        rows_json.push(row)
+        sum_cur_rev = round2(sum_cur_rev + cur_rev[i])
+        sum_cur_prof = round2(sum_cur_prof + cur_prof[i])
+        sum_prev_rev = round2(sum_prev_rev + prev_rev[i])
+        sum_prev_prof = round2(sum_prev_prof + prev_prof[i])
+    }
+    rows_json.push("]")
+    let out = "{\"year\":${year},\"prevYear\":${prev_year},\"rows\":${rows_json},\"totals\":"
+    out.push(hb2_comp_json(sum_cur_rev, sum_cur_prof, sum_prev_rev, sum_prev_prof))
+    out.push("}")
+    out
+}

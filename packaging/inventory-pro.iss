@@ -42,7 +42,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 RestartApplications=no
 UninstallDisplayName={#AppName}
-UninstallDisplayIcon={app}\{#AppExe}
+UninstallDisplayIcon={app}\icon.ico
 SetupIconFile={#IconFile}
 MinVersion=10.0
 
@@ -52,16 +52,19 @@ Name: "startup"; Description: "Start {#AppName} when Windows starts"; GroupDescr
 
 [Files]
 Source: "{#SourceDir}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\icon.ico"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\enable-lan.ps1"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\enable-lan.bat"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\server-control.bat"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\server-restart.bat"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\web\*"; DestDir: "{app}\web"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#SourceDir}\drizzle\*"; DestDir: "{app}\drizzle"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\icon.ico"; Check: FileExists(ExpandConstant('{app}\icon.ico'))
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; Check: not FileExists(ExpandConstant('{app}\icon.ico'))
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\icon.ico"; Tasks: desktopicon; Check: FileExists(ExpandConstant('{app}\icon.ico'))
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon; Check: not FileExists(ExpandConstant('{app}\icon.ico'))
 
 [Registry]
 ; Autostart lives in HKCU so it needs no elevation. The value name must stay
@@ -76,7 +79,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 ; Interactive install: launch from the finished page.
 Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
-; Silent update (server/updater.ts sets INVENTORY_RELAUNCH): a silent install
+; Silent update (blood-backend/updater.blood sets INVENTORY_RELAUNCH): a silent install
 ; skips the finished page, so the app must start from here instead — this is
 ; what replaced the old launch-update.bat wrapper.
 Filename: "{app}\{#AppExe}"; Flags: nowait; Check: IsUpdateRelaunch
@@ -89,7 +92,6 @@ Filename: "{cmd}"; Parameters: "/c taskkill /IM ""{#AppExe}"" /F"; Flags: runhid
 ; The shop database lives in %APPDATA%\Inventory Pro and is intentionally
 ; left alone: uninstalling must never delete business data.
 Type: filesandordirs; Name: "{app}\web"
-Type: filesandordirs; Name: "{app}\drizzle"
 ; Update rollback copy (see BackupPreviousExe below), not installed by Inno.
 Type: files; Name: "{app}\{#AppExe}.old"
 
@@ -100,9 +102,9 @@ begin
 end;
 
 { Keep the previous exe beside the new one so a bad build can be rolled back
-  by hand (rename the .old back). server/boot.ts deletes it once the new
-  version starts. Renaming a running exe is allowed on Windows; overwriting it
-  is not, so this runs after the installer has closed the app (with
+  by hand (rename the .old back). blood-backend/boot.blood deletes it once the
+  new version starts. Renaming a running exe is allowed on Windows; overwriting
+  it is not, so this runs after the installer has closed the app (with
   /FORCECLOSEAPPLICATIONS) and retries for antivirus scanners that hold the
   file for a moment. Best effort: a failure must not abort the install. }
 procedure BackupPreviousExe;

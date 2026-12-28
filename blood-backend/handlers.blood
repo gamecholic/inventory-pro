@@ -1,0 +1,1083 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  The 15 ported channels. Each returns a JSON-encoded result
+//  string (matching JSON.stringify of the TS handler result).
+// ============================================================
+
+const PRODUCT_COLS: str = "p.id, p.name, p.barcode, p.category_id, c.name, p.unit, p.selling_price, p.cost_price, p.stock_qty, p.min_stock, p.supplier_id, p.description, p.archived_at, p.created_at, p.updated_at"
+
+fn lower_ascii(s: str) -> str {
+    let out = ""
+    let pos: u64 = 0
+    while pos < s.len() {
+        let dec = std.text.decode_char(s, pos)
+        if dec.len == 0u64 { break }
+        pos += dec.len
+        let mapped: u32 = if dec.c >= 65u32 && dec.c <= 90u32 { dec.c + 32u32 } else { dec.c }
+        std.text.push_scalar(mut out, mapped)
+    }
+    out
+}
+
+fn and_cond(mut conds: str, clause: str) {
+    if conds.len() > 0 { conds.push(" AND ") }
+    conds.push(clause)
+}
+
+fn v_object(move v: std.json.Value) -> std.json.Value fails { ApiError } {
+    if v.is_object() {
+        v
+    } else {
+        fail err_400("Expected object, received ${json_type_name(v)}")
+    }
+}
+
+fn opt_number_min(v: std.json.Value, min: f64) -> f64 fails { ApiError } {
+    v_min_f64(v, min)?
+}
+
+// ---------------- JSON row serializers ----------------
+
+fn product_row_json(rs: bsqlite.RowSet, r: u64) -> str {
+    let out = "{\"id\":"
+    push_json_int(mut out, rs_i64(rs, r, 0, 0))
+    out.push(",\"name\":")
+    out.push(json_str(rs_str(rs, r, 1)))
+    out.push(",\"barcode\":")
+    push_json_opt_str(mut out, rs_opt_str(rs, r, 2))
+    out.push(",\"categoryId\":")
+    push_json_opt_i64(mut out, rs_opt_i64(rs, r, 3))
+    out.push(",\"categoryName\":")
+    push_json_opt_str(mut out, rs_opt_str(rs, r, 4))
+    out.push(",\"unit\":")
+    out.push(json_str(rs_str(rs, r, 5)))
+    out.push(",\"sellingPrice\":")
+    push_json_f64(mut out, rs_f64(rs, r, 6, 0.0))
+    out.push(",\"costPrice\":")
+    push_json_f64(mut out, rs_f64(rs, r, 7, 0.0))
+    out.push(",\"stockQty\":")
+    push_json_f64(mut out, rs_f64(rs, r, 8, 0.0))
+    out.push(",\"minStock\":")
+    push_json_f64(mut out, rs_f64(rs, r, 9, 0.0))
+    out.push(",\"supplierId\":")
+    push_json_opt_i64(mut out, rs_opt_i64(rs, r, 10))
+    out.push(",\"description\":")
+    push_json_opt_str(mut out, rs_opt_str(rs, r, 11))
+    out.push(",\"archivedAt\":")
+    push_json_opt_str(mut out, rs_opt_str(rs, r, 12))
+    out.push(",\"createdAt\":")
+    out.push(json_str(rs_str(rs, r, 13)))
+    out.push(",\"updatedAt\":")
+    out.push(json_str(rs_str(rs, r, 14)))
+    out.push("}")
+    out
+}
+
+struct SortEntry {
+    pub key: f64
+    pub json: str
+}
+
+fn sorted_json_desc(entries: Vec<SortEntry>, limit: u64) -> str {
+    let n = entries.len()
+    let used: Vec<bool> = []
+    for _i in 0..n { used.push(false) }
+    let out = "["
+    let take = if limit < n { limit } else { n }
+    for k in 0..take {
+        let best: i64 = -1
+        let best_key: f64 = 0.0
+        for i in 0..n {
+            if !used[i] {
+                if best < 0 || entries[i].key > best_key {
+                    best = i.to_i64()
+                    best_key = entries[i].key
+                }
+            }
+        }
+        if best >= 0 {
+            if k > 0 { out.push(",") }
+            out.push(entries[best.to_u64()].json)
+            used[best.to_u64()] = true
+        }
+    }
+    out.push("]")
+    out
+}
+
+// ---------------- settings:get ----------------
+
+fn handle_settings_get(mut db: bsqlite.Database) -> str needs { std.sys.Fs } fails { ApiError } {
+    settings_json(mut db)?
+}
+
+// ---------------- products:list ----------------
+
+pub fn handle_products_list(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let search = match field_of(obj, "search") {
+        .Some(v) => v_str_max(v, 200)?
+        .None => ""
+    }
+    let category_id: Option<i64> = match field_of(obj, "categoryId") {
+        .Some(v) => if v.is_null() { .None } else { .Some(v_positive_int(v)?) }
+        .None => .None
+    }
+    let stock_level = match field_of(obj, "stockLevel") {
+        .Some(v) => v_enum(v, ["all", "out", "low", "in"])?
+        .None => "all"
+    }
+    let status = match field_of(obj, "status") {
+        .Some(v) => v_enum(v, ["active", "deleted", "all"])?
+        .None => "active"
+    }
+    let page_req = match field_of(obj, "page") {
+        .Some(v) => v_int_min(v, 1)?
+        .None => 1
+    }
+
+    let conds = ""
+    let params: Vec<bsqlite.OwnedVal> = []
+    if status == "active" { and_cond(mut conds, "p.archived_at IS NULL") }
+    if status == "deleted" { and_cond(mut conds, "p.archived_at IS NOT NULL") }
+    match category_id {
+        .Some(cid) => {
+            and_cond(mut conds, "p.category_id = ?")
+            params.push(bsqlite.OwnedVal.Int(cid))
+        }
+        .None => {}
+    }
+    if stock_level == "out" { and_cond(mut conds, "p.stock_qty <= 0") }
+    if stock_level == "low" { and_cond(mut conds, "p.stock_qty > 0 AND p.stock_qty <= p.min_stock") }
+    if stock_level == "in" { and_cond(mut conds, "p.stock_qty > p.min_stock") }
+
+    let where_sql = if conds.len() > 0 { " WHERE ${conds}" } else { "" }
+    let q = normalize_tr(search.trim())
+    let base_sql = "SELECT ${PRODUCT_COLS} FROM products p LEFT JOIN categories c ON p.category_id = c.id${where_sql}"
+
+    if q.len() == 0 {
+        let count_sql = "SELECT COUNT(*) FROM products p${where_sql}"
+        let crow = db.query_params(count_sql, params.view_of()) catch { e => fail err_500(bsqlite.error_text(e)) }
+        let total = if crow.len() > 0 { rs_i64(crow, 0, 0, 0) } else { 0 }
+        let total_pages = if total <= 0 { 1 } else { (total + 9) / 10 }
+        let page = if page_req < total_pages { page_req } else { total_pages }
+        let offset = (page - 1) * 10
+        let sql = "${base_sql} ORDER BY p.name LIMIT 10 OFFSET ${offset}"
+        let rows = db.query_params(sql, params.view_of()) catch { e => fail err_500(bsqlite.error_text(e)) }
+        let out = "{\"items\":["
+        for i in 0..rows.len() {
+            if i > 0 { out.push(",") }
+            out.push(product_row_json(rows, i))
+        }
+        out.push("],\"total\":")
+        push_json_int(mut out, total)
+        out.push(",\"page\":")
+        push_json_int(mut out, page)
+        out.push(",\"totalPages\":")
+        push_json_int(mut out, total_pages)
+        out.push("}")
+        return out
+    }
+
+    let sql = "${base_sql} ORDER BY p.name"
+    let rows = db.query_params(sql, params.view_of()) catch { e => fail err_500(bsqlite.error_text(e)) }
+    let matched: Vec<str> = []
+    for i in 0..rows.len() {
+        let name = normalize_tr(rs_str(rows, i, 1))
+        let barcode = normalize_tr(rs_str(rows, i, 2))
+        let desc = normalize_tr(rs_str(rows, i, 11))
+        if name.contains(q) || barcode.contains(q) || desc.contains(q) {
+            matched.push(product_row_json(rows, i))
+        }
+    }
+    let total = matched.len().to_i64()
+    let total_pages = if total <= 0 { 1 } else { (total + 9) / 10 }
+    let page = if page_req < total_pages { page_req } else { total_pages }
+    let start = (page - 1) * 10
+    let end = if start + 10 < total { start + 10 } else { total }
+    let out = "{\"items\":["
+    let idx = start
+    while idx < end {
+        if idx > start { out.push(",") }
+        out.push(matched[idx.to_u64()])
+        idx += 1
+    }
+    out.push("],\"total\":")
+    push_json_int(mut out, total)
+    out.push(",\"page\":")
+    push_json_int(mut out, page)
+    out.push(",\"totalPages\":")
+    push_json_int(mut out, total_pages)
+    out.push("}")
+    out
+}
+
+// ---------------- products:search ----------------
+
+pub fn handle_products_search(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let query = v_str_max(req_field(obj, "query")?, 200)?
+    let limit = match field_of(obj, "limit") {
+        .Some(v) => v_int_range(v, 1, 5000)?
+        .None => 50
+    }
+    let q = normalize_tr(query.trim())
+    let sql = "SELECT ${PRODUCT_COLS} FROM products p LEFT JOIN categories c ON p.category_id = c.id WHERE p.archived_at IS NULL ORDER BY p.name"
+    let rows = db.query(sql) catch { e => fail err_500(bsqlite.error_text(e)) }
+    let out = "["
+    let lim = limit.to_u64()
+    let count: u64 = 0
+    for i in 0..rows.len() {
+        if count >= lim { break }
+        let matched = if q.len() == 0 {
+            true
+        } else {
+            normalize_tr(rs_str(rows, i, 1)).contains(q) || normalize_tr(rs_str(rows, i, 2)).contains(q)
+        }
+        if matched {
+            if count > 0 { out.push(",") }
+            out.push(product_row_json(rows, i))
+            count += 1
+        }
+    }
+    out.push("]")
+    out
+}
+
+// ---------------- categories:list ----------------
+
+pub fn handle_categories_list(mut db: bsqlite.Database) -> str needs { std.sys.Fs } fails { ApiError } {
+    let sql = "SELECT c.id, c.name, c.description, (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.archived_at IS NULL) FROM categories c"
+    let rows = db.query(sql) catch { e => fail err_500(bsqlite.error_text(e)) }
+    let out = "["
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        let o = "{\"id\":"
+        push_json_int(mut o, rs_i64(rows, i, 0, 0))
+        o.push(",\"name\":")
+        o.push(json_str(rs_str(rows, i, 1)))
+        o.push(",\"description\":")
+        push_json_opt_str(mut o, rs_opt_str(rows, i, 2))
+        o.push(",\"productCount\":")
+        push_json_int(mut o, rs_i64(rows, i, 3, 0))
+        o.push("}")
+        out.push(o)
+    }
+    out.push("]")
+    out
+}
+
+// ---------------- suppliers:list ----------------
+
+pub fn handle_suppliers_list(mut db: bsqlite.Database) -> str needs { std.sys.Fs } fails { ApiError } {
+    let sql = "SELECT id, company_name, contact_person, phone, email, address, created_at, updated_at FROM suppliers"
+    let rows = db.query(sql) catch { e => fail err_500(bsqlite.error_text(e)) }
+    let out = "["
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        let o = "{\"id\":"
+        push_json_int(mut o, rs_i64(rows, i, 0, 0))
+        o.push(",\"companyName\":")
+        o.push(json_str(rs_str(rows, i, 1)))
+        o.push(",\"contactPerson\":")
+        push_json_opt_str(mut o, rs_opt_str(rows, i, 2))
+        o.push(",\"phone\":")
+        push_json_opt_str(mut o, rs_opt_str(rows, i, 3))
+        o.push(",\"email\":")
+        push_json_opt_str(mut o, rs_opt_str(rows, i, 4))
+        o.push(",\"address\":")
+        push_json_opt_str(mut o, rs_opt_str(rows, i, 5))
+        o.push(",\"createdAt\":")
+        o.push(json_str(rs_str(rows, i, 6)))
+        o.push(",\"updatedAt\":")
+        o.push(json_str(rs_str(rows, i, 7)))
+        o.push("}")
+        out.push(o)
+    }
+    out.push("]")
+    out
+}
+
+// ---------------- sales:list ----------------
+
+pub fn handle_sales_list(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let from = match field_of(obj, "from") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let to = match field_of(obj, "to") {
+        .Some(v) => v_iso_datetime(v)?
+        .None => fail err_400("Required")
+    }
+    let payment = match field_of(obj, "payment") {
+        .Some(v) => v_enum(v, ["all", "cash", "card", "split"])?
+        .None => "all"
+    }
+    let search = match field_of(obj, "search") {
+        .Some(v) => v_str_max(v, 100)?
+        .None => ""
+    }
+    let page_req = match field_of(obj, "page") {
+        .Some(v) => v_int_min(v, 1)?
+        .None => 1
+    }
+
+    let conds = ""
+    let params: Vec<bsqlite.OwnedVal> = []
+    and_cond(mut conds, "s.created_at >= ?")
+    params.push(bsqlite.OwnedVal.text(from))
+    and_cond(mut conds, "s.created_at <= ?")
+    params.push(bsqlite.OwnedVal.text(to))
+    if payment != "all" {
+        and_cond(mut conds, "s.payment_method = ?")
+        params.push(bsqlite.OwnedVal.text(payment))
+    }
+    let trimmed_search = search.trim().clone()
+    if trimmed_search.len() > 0 {
+        and_cond(mut conds, "lower(s.receipt_no) LIKE ?")
+        params.push(bsqlite.OwnedVal.text("%${lower_ascii(trimmed_search)}%"))
+    }
+
+    let count_sql = "SELECT COUNT(*) FROM sales s WHERE ${conds}"
+    let crow = db.query_params(count_sql, params.view_of()) catch { e => fail err_500(bsqlite.error_text(e)) }
+    let total = if crow.len() > 0 { rs_i64(crow, 0, 0, 0) } else { 0 }
+    let total_pages = if total <= 0 { 1 } else { (total + 9) / 10 }
+    let page = if page_req < total_pages { page_req } else { total_pages }
+    let offset = (page - 1) * 10
+    let sql = "SELECT s.id, s.receipt_no, s.created_at, s.total, s.payment_method, s.status, COUNT(si.id) FROM sales s LEFT JOIN sale_items si ON si.sale_id = s.id WHERE ${conds} GROUP BY s.id ORDER BY s.created_at DESC LIMIT 10 OFFSET ${offset}"
+    let rows = db.query_params(sql, params.view_of()) catch { e => fail err_500(bsqlite.error_text(e)) }
+    let out = "{\"items\":["
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        let o = "{\"id\":"
+        push_json_int(mut o, rs_i64(rows, i, 0, 0))
+        o.push(",\"receiptNo\":")
+        o.push(json_str(rs_str(rows, i, 1)))
+        o.push(",\"createdAt\":")
+        o.push(json_str(rs_str(rows, i, 2)))
+        o.push(",\"total\":")
+        push_json_f64(mut o, rs_f64(rows, i, 3, 0.0))
+        o.push(",\"paymentMethod\":")
+        o.push(json_str(rs_str(rows, i, 4)))
+        o.push(",\"status\":")
+        o.push(json_str(rs_str(rows, i, 5)))
+        o.push(",\"itemCount\":")
+        push_json_int(mut o, rs_i64(rows, i, 6, 0))
+        o.push("}")
+        out.push(o)
+    }
+    out.push("],\"total\":")
+    push_json_int(mut out, total)
+    out.push(",\"page\":")
+    push_json_int(mut out, page)
+    out.push(",\"totalPages\":")
+    push_json_int(mut out, total_pages)
+    out.push("}")
+    out
+}
+
+// ---------------- sales:get ----------------
+
+pub fn handle_sales_get(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let id = v_positive_int(req_field(obj, "id")?)?
+    let sp: [bsqlite.OwnedVal; 1] = [bsqlite.OwnedVal.Int(id)]
+    let sql = "SELECT id, receipt_no, created_at, subtotal, discount, total, payment_method, cash_amount, card_amount, change_amount, status, canceled_at FROM sales WHERE id = ?"
+    let rows = db.query_params(sql, sp) catch { e => fail err_500(bsqlite.error_text(e)) }
+    if rows.len() == 0 { fail err_500("Sale not found") }
+    let items = db.query_params("SELECT product_name, qty, unit, unit_price, line_total FROM sale_items WHERE sale_id = ?", sp) catch {
+        e => fail err_500(bsqlite.error_text(e))
+    }
+    let out = "{\"id\":"
+    push_json_int(mut out, rs_i64(rows, 0, 0, 0))
+    out.push(",\"receiptNo\":")
+    out.push(json_str(rs_str(rows, 0, 1)))
+    out.push(",\"createdAt\":")
+    out.push(json_str(rs_str(rows, 0, 2)))
+    out.push(",\"itemCount\":")
+    push_json_int(mut out, items.len().to_i64())
+    out.push(",\"total\":")
+    push_json_f64(mut out, rs_f64(rows, 0, 5, 0.0))
+    out.push(",\"paymentMethod\":")
+    out.push(json_str(rs_str(rows, 0, 6)))
+    out.push(",\"status\":")
+    out.push(json_str(rs_str(rows, 0, 10)))
+    out.push(",\"subtotal\":")
+    push_json_f64(mut out, rs_f64(rows, 0, 3, 0.0))
+    out.push(",\"discount\":")
+    push_json_f64(mut out, rs_f64(rows, 0, 4, 0.0))
+    out.push(",\"cashAmount\":")
+    push_json_opt_f64(mut out, rs_opt_f64(rows, 0, 7))
+    out.push(",\"cardAmount\":")
+    push_json_opt_f64(mut out, rs_opt_f64(rows, 0, 8))
+    out.push(",\"changeAmount\":")
+    push_json_f64(mut out, rs_f64(rows, 0, 9, 0.0))
+    out.push(",\"canceledAt\":")
+    push_json_opt_str(mut out, rs_opt_str(rows, 0, 11))
+    out.push(",\"items\":[")
+    for i in 0..items.len() {
+        if i > 0 { out.push(",") }
+        let it = "{\"productName\":"
+        it.push(json_str(rs_str(items, i, 0)))
+        it.push(",\"qty\":")
+        push_json_f64(mut it, rs_f64(items, i, 1, 0.0))
+        it.push(",\"unit\":")
+        it.push(json_str(rs_str(items, i, 2)))
+        it.push(",\"unitPrice\":")
+        push_json_f64(mut it, rs_f64(items, i, 3, 0.0))
+        it.push(",\"lineTotal\":")
+        push_json_f64(mut it, rs_f64(items, i, 4, 0.0))
+        it.push("}")
+        out.push(it)
+    }
+    out.push("]}")
+    out
+}
+
+// ---------------- sales:complete ----------------
+
+@derive(Copy)
+struct CheckoutLine {
+    pub product_id: i64
+    pub qty: i64
+}
+
+struct CartProduct {
+    pub id: i64
+    pub name: str
+    pub unit: str
+    pub selling_price: f64
+    pub cost_price: f64
+    pub stock_qty: f64
+    pub min_stock: f64
+}
+
+struct SaleLine {
+    pub product: CartProduct
+    pub qty: i64
+}
+
+struct LowStockAlert {
+    pub name: str
+    pub stock_qty: f64
+    pub min_stock: f64
+}
+
+pub fn handle_sales_complete(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let lines_val = match field_of(obj, "lines") {
+        .Some(v) => v
+        .None => fail err_400("Required")
+    }
+    if !lines_val.is_array() {
+        fail err_400("Expected array, received ${json_type_name(lines_val)}")
+    }
+    if lines_val.len() == 0 {
+        fail err_400("Array must contain at least 1 element(s)")
+    }
+    let lines: Vec<CheckoutLine> = []
+    for i in 0..lines_val.len() {
+        let lv = match lines_val.at_view(i) {
+            .Some(v) => v.to_owned()
+            .None => fail err_400("Required")
+        }
+        let lobj = v_object(move lv)?
+        let pid = match field_of(lobj, "productId") {
+            .Some(v) => v_positive_int(v)?
+            .None => fail err_400("Required")
+        }
+        let qty = match field_of(lobj, "qty") {
+            .Some(v) => v_int_min(v, 1)?
+            .None => fail err_400("Required")
+        }
+        lines.push(CheckoutLine { product_id: pid, qty })
+    }
+
+    let discount_val = match field_of(obj, "discount") {
+        .Some(v) => v
+        .None => fail err_400("Required")
+    }
+    let discount_obj = v_object(move discount_val)?
+    let discount_type = match field_of(discount_obj, "type") {
+        .Some(v) => v_enum(v, ["fixed", "percent", "settotal"])?
+        .None => fail err_400("Required")
+    }
+    let discount_value = match field_of(discount_obj, "value") {
+        .Some(v) => v_number(v)?
+        .None => fail err_400("Required")
+    }
+
+    let payment_method = match field_of(obj, "paymentMethod") {
+        .Some(v) => v_enum(v, ["cash", "card", "split"])?
+        .None => fail err_400("Required")
+    }
+    let cash_in: Option<f64> = match field_of(obj, "cashAmount") {
+        .Some(v) => if v.is_null() { .None } else { .Some(opt_number_min(v, 0.0)?) }
+        .None => .None
+    }
+    let card_in: Option<f64> = match field_of(obj, "cardAmount") {
+        .Some(v) => if v.is_null() { .None } else { .Some(opt_number_min(v, 0.0)?) }
+        .None => .None
+    }
+    let sale_date: Option<str> = match field_of(obj, "saleDate") {
+        .Some(v) => .Some(v_iso_datetime(v)?)
+        .None => .None
+    }
+
+    let now = now_ns()
+    let zone = now_zone_offset_s()
+    let now_iso = to_iso_ms(now)
+    let sale_at: i64 = match sale_date {
+        .Some(s) => {
+            let parsed = parse_iso_ns(s) ?? 0
+            if parsed > now + FUTURE_TOLERANCE_NS { fail err_500("Sale date cannot be in the future") }
+            parsed
+        }
+        .None => now
+    }
+    let created_at = to_iso_ms(sale_at)
+
+    let _ = db.exec("BEGIN IMMEDIATE") catch { e => fail err_500(bsqlite.error_text(e)) }
+    let tx_ok = false
+    defer {
+        if !tx_ok {
+            let _ = try { db.exec("ROLLBACK")? } catch {
+                e => { let _ = bsqlite.error_text(e); bsqlite.Outcome { rows: 0, plan: .NoTable, peak_rows: 0 } }
+            }
+        }
+    }
+
+    let items: Vec<SaleLine> = []
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let pp: [bsqlite.OwnedVal; 1] = [bsqlite.OwnedVal.Int(line.product_id)]
+        let rows = db.query_params("SELECT id, name, unit, selling_price, cost_price, stock_qty, min_stock, archived_at FROM products WHERE id = ?", pp) catch {
+            e => fail err_500(bsqlite.error_text(e))
+        }
+        if rows.len() == 0 { fail err_500("Product not found") }
+        if !rs_is_null(rows, 0, 7) { fail err_500("Product not found") }
+        let product = CartProduct {
+            id: rs_i64(rows, 0, 0, 0)
+            name: rs_str(rows, 0, 1)
+            unit: rs_str(rows, 0, 2)
+            selling_price: rs_f64(rows, 0, 3, 0.0)
+            cost_price: rs_f64(rows, 0, 4, 0.0)
+            stock_qty: rs_f64(rows, 0, 5, 0.0)
+            min_stock: rs_f64(rows, 0, 6, 0.0)
+        }
+        if product.stock_qty <= 0.0 {
+            fail err_500("${product.name}: out of stock")
+        }
+        if line.qty.to_f64() > product.stock_qty {
+            fail err_500("${product.name}: insufficient stock")
+        }
+        items.push(SaleLine { product, qty: line.qty })
+    }
+
+    let raw_subtotal = 0.0
+    for i in 0..items.len() {
+        raw_subtotal += items[i].qty.to_f64() * items[i].product.selling_price
+    }
+    let subtotal = round2(raw_subtotal)
+    let discount = round2(compute_discount(subtotal, discount_type, discount_value))
+    let total = round2(subtotal - discount)
+
+    let cash_amount: Option<f64> = .None
+    let card_amount: Option<f64> = .None
+    let change_amount = 0.0
+    if payment_method == "cash" {
+        let cash = match cash_in { .Some(c) => c, .None => total }
+        if round2(cash) < total { fail err_500("Cash amount is less than total") }
+        cash_amount = .Some(round2(cash))
+        change_amount = round2(compute_change(round2(cash), total))
+    } else if payment_method == "card" {
+        card_amount = .Some(total)
+    } else {
+        let cash = match cash_in { .Some(c) => c, .None => 0.0 }
+        let card = match card_in { .Some(c) => c, .None => 0.0 }
+        if round2(cash + card) < total { fail err_500("Combined payment is less than total") }
+        cash_amount = .Some(round2(cash))
+        card_amount = .Some(round2(card))
+        change_amount = round2(compute_change(round2(cash), total))
+    }
+
+    let notify_low = read_low_stock_notifications(mut db)?
+    let local = std.time.at_offset(std.time.Timestamp { ns: sale_at }, zone)
+    let saved_receipt_no = ""
+    let seq: u64 = 0
+    loop {
+        let candidate = receipt_no_for(local, seq)
+        let cp: [bsqlite.OwnedVal; 1] = [bsqlite.OwnedVal.text(candidate)]
+        let exists = db.query_params("SELECT id FROM sales WHERE receipt_no = ?", cp) catch {
+            e => fail err_500(bsqlite.error_text(e))
+        }
+        if exists.len() == 0 {
+            saved_receipt_no = candidate
+            break
+        }
+        seq += 1
+    }
+
+    let cash_val = match cash_amount { .Some(c) => bsqlite.OwnedVal.Real(c), .None => bsqlite.OwnedVal.Null }
+    let card_val = match card_amount { .Some(c) => bsqlite.OwnedVal.Real(c), .None => bsqlite.OwnedVal.Null }
+    let sale_params: [bsqlite.OwnedVal; 11] = [
+        bsqlite.OwnedVal.text(saved_receipt_no),
+        bsqlite.OwnedVal.text(created_at),
+        bsqlite.OwnedVal.Real(subtotal),
+        bsqlite.OwnedVal.Real(discount),
+        bsqlite.OwnedVal.Real(total),
+        bsqlite.OwnedVal.text(payment_method),
+        cash_val,
+        card_val,
+        bsqlite.OwnedVal.Real(change_amount),
+        bsqlite.OwnedVal.text("completed"),
+        bsqlite.OwnedVal.Null
+    ]
+    let _ = db.exec_params("INSERT INTO sales (receipt_no, created_at, subtotal, discount, total, payment_method, cash_amount, card_amount, change_amount, status, canceled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", sale_params) catch {
+        e => fail err_500(bsqlite.error_text(e))
+    }
+    let sale_id = db.last_insert_rowid()
+
+    let low_stock: Vec<LowStockAlert> = []
+    for i in 0..items.len() {
+        let product = items[i].product
+        let qty = items[i].qty
+        let qty_f = qty.to_f64()
+        let line_total = round2(qty_f * product.selling_price)
+        let item_params: [bsqlite.OwnedVal; 8] = [
+            bsqlite.OwnedVal.Int(sale_id),
+            bsqlite.OwnedVal.Int(product.id),
+            bsqlite.OwnedVal.text(product.name),
+            bsqlite.OwnedVal.text(product.unit),
+            bsqlite.OwnedVal.Real(qty_f),
+            bsqlite.OwnedVal.Real(product.selling_price),
+            bsqlite.OwnedVal.Real(product.cost_price),
+            bsqlite.OwnedVal.Real(line_total)
+        ]
+        let _ = db.exec_params("INSERT INTO sale_items (sale_id, product_id, product_name, unit, qty, unit_price, unit_cost, line_total) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", item_params) catch {
+            e => fail err_500(bsqlite.error_text(e))
+        }
+        let new_qty = product.stock_qty - qty_f
+        let upd_params: [bsqlite.OwnedVal; 3] = [
+            bsqlite.OwnedVal.Real(new_qty),
+            bsqlite.OwnedVal.text(now_iso),
+            bsqlite.OwnedVal.Int(product.id)
+        ]
+        let _ = db.exec_params("UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?", upd_params) catch {
+            e => fail err_500(bsqlite.error_text(e))
+        }
+        let adj_params: [bsqlite.OwnedVal; 7] = [
+            bsqlite.OwnedVal.Int(product.id),
+            bsqlite.OwnedVal.Real(-qty_f),
+            bsqlite.OwnedVal.text("sale"),
+            bsqlite.OwnedVal.text("Sale ${saved_receipt_no}"),
+            bsqlite.OwnedVal.Real(product.cost_price),
+            bsqlite.OwnedVal.Real(product.selling_price),
+            bsqlite.OwnedVal.text(now_iso)
+        ]
+        let _ = db.exec_params("INSERT INTO stock_adjustments (product_id, qty_change, type, reason, cost_price, selling_price, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", adj_params) catch {
+            e => fail err_500(bsqlite.error_text(e))
+        }
+        if notify_low && stock_state(product.stock_qty, product.min_stock) == 2u8 && stock_state(new_qty, product.min_stock) != 2u8 {
+            low_stock.push(LowStockAlert { name: product.name.clone(), stock_qty: new_qty, min_stock: product.min_stock })
+        }
+    }
+
+    let _ = db.exec("COMMIT") catch { e => fail err_500(bsqlite.error_text(e)) }
+    tx_ok = true
+
+    let out = "{\"receiptNo\":"
+    out.push(json_str(saved_receipt_no))
+    out.push(",\"createdAt\":")
+    out.push(json_str(created_at))
+    out.push(",\"lines\":[")
+    for i in 0..items.len() {
+        if i > 0 { out.push(",") }
+        let product = items[i].product
+        let qty_f = items[i].qty.to_f64()
+        let line_total = round2(qty_f * product.selling_price)
+        let lo = "{\"productName\":"
+        lo.push(json_str(product.name))
+        lo.push(",\"qty\":")
+        push_json_f64(mut lo, qty_f)
+        lo.push(",\"unit\":")
+        lo.push(json_str(product.unit))
+        lo.push(",\"unitPrice\":")
+        push_json_f64(mut lo, product.selling_price)
+        lo.push(",\"lineTotal\":")
+        push_json_f64(mut lo, line_total)
+        lo.push("}")
+        out.push(lo)
+    }
+    out.push("],\"subtotal\":")
+    push_json_f64(mut out, subtotal)
+    out.push(",\"discount\":")
+    push_json_f64(mut out, discount)
+    out.push(",\"total\":")
+    push_json_f64(mut out, total)
+    out.push(",\"paymentMethod\":")
+    out.push(json_str(payment_method))
+    out.push(",\"cashAmount\":")
+    push_json_opt_f64(mut out, cash_amount)
+    out.push(",\"cardAmount\":")
+    push_json_opt_f64(mut out, card_amount)
+    out.push(",\"changeAmount\":")
+    push_json_f64(mut out, change_amount)
+    out.push(",\"lowStock\":[")
+    for i in 0..low_stock.len() {
+        if i > 0 { out.push(",") }
+        let a = "{\"name\":"
+        a.push(json_str(low_stock[i].name))
+        a.push(",\"stockQty\":")
+        push_json_f64(mut a, low_stock[i].stock_qty)
+        a.push(",\"minStock\":")
+        push_json_f64(mut a, low_stock[i].min_stock)
+        a.push("}")
+        out.push(a)
+    }
+    out.push("]}")
+    out
+}
+
+// ---------------- analytics:financial ----------------
+
+pub fn handle_analytics_financial(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let from = match field_of(obj, "from") { .Some(v) => v_iso_datetime(v)?, .None => fail err_400("Required") }
+    let to = match field_of(obj, "to") { .Some(v) => v_iso_datetime(v)?, .None => fail err_400("Required") }
+
+    let rp: [bsqlite.OwnedVal; 2] = [bsqlite.OwnedVal.text(from), bsqlite.OwnedVal.text(to)]
+    let rows = db.query_params("SELECT total, discount, payment_method, cash_amount FROM sales WHERE created_at >= ? AND created_at <= ? AND status = 'completed'", rp) catch {
+        e => fail err_500(bsqlite.error_text(e))
+    }
+    let raw_revenue = 0.0
+    let raw_cash = 0.0
+    for i in 0..rows.len() {
+        let tot = rs_f64(rows, i, 0, 0.0)
+        raw_revenue += tot
+        let method = rs_str(rows, i, 2)
+        if method == "cash" {
+            raw_cash += tot
+        } else if method == "split" {
+            raw_cash += rs_f64(rows, i, 3, 0.0)
+        }
+    }
+    let revenue = round2(raw_revenue)
+    let crows = db.query_params("SELECT COALESCE(SUM(si.qty * si.unit_cost), 0) FROM sale_items si INNER JOIN sales s ON si.sale_id = s.id WHERE s.created_at >= ? AND s.created_at <= ? AND s.status = 'completed'", rp) catch {
+        e => fail err_500(bsqlite.error_text(e))
+    }
+    let raw_cogs = if crows.len() > 0 { rs_f64(crows, 0, 0, 0.0) } else { 0.0 }
+    let cogs = round2(raw_cogs)
+    let profit = round2(revenue - cogs)
+
+    let erows = db.query_params("SELECT e.category_id, ec.name, SUM(e.amount) FROM expenses e LEFT JOIN expense_categories ec ON e.category_id = ec.id WHERE e.date >= ? AND e.date <= ? GROUP BY e.category_id, ec.name", rp) catch {
+        e => fail err_500(bsqlite.error_text(e))
+    }
+    let exp_sum = 0.0
+    for i in 0..erows.len() {
+        exp_sum += round2(rs_f64(erows, i, 2, 0.0))
+    }
+    let expenses = round2(exp_sum)
+    let cash_revenue = round2(raw_cash)
+
+    let out = "{\"revenue\":"
+    push_json_f64(mut out, revenue)
+    out.push(",\"profit\":")
+    push_json_f64(mut out, profit)
+    out.push(",\"margin\":")
+    push_json_f64(mut out, margin_of(profit, revenue))
+    out.push(",\"expenses\":")
+    push_json_f64(mut out, expenses)
+    out.push(",\"cashRevenue\":")
+    push_json_f64(mut out, cash_revenue)
+    out.push(",\"totalCash\":")
+    push_json_f64(mut out, round2(cash_revenue - expenses))
+    out.push(",\"revenueExpenseDiff\":")
+    push_json_f64(mut out, round2(revenue - expenses))
+    out.push("}")
+    out
+}
+
+// ---------------- analytics:top-products ----------------
+
+pub fn handle_analytics_top_products(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let from = match field_of(obj, "from") { .Some(v) => v_iso_datetime(v)?, .None => fail err_400("Required") }
+    let to = match field_of(obj, "to") { .Some(v) => v_iso_datetime(v)?, .None => fail err_400("Required") }
+    let sort = match field_of(obj, "sort") {
+        .Some(v) => v_enum(v, ["revenue", "profit", "quantity"])?
+        .None => "revenue"
+    }
+    let limit = match field_of(obj, "limit") {
+        .Some(v) => v_int_range(v, 1, 50)?
+        .None => 10
+    }
+    let rp: [bsqlite.OwnedVal; 2] = [bsqlite.OwnedVal.text(from), bsqlite.OwnedVal.text(to)]
+    let sql = "SELECT si.product_id, si.product_name, SUM(si.qty), SUM(si.line_total), SUM(si.qty * si.unit_cost) FROM sale_items si INNER JOIN sales s ON si.sale_id = s.id WHERE s.created_at >= ? AND s.created_at <= ? AND s.status = 'completed' GROUP BY si.product_id, si.product_name"
+    let rows = db.query_params(sql, rp) catch { e => fail err_500(bsqlite.error_text(e)) }
+    let entries: Vec<SortEntry> = []
+    for i in 0..rows.len() {
+        let pid = rs_opt_i64(rows, i, 0)
+        let name = rs_str(rows, i, 1)
+        let qty = rs_f64(rows, i, 2, 0.0)
+        let revenue = round2(rs_f64(rows, i, 3, 0.0))
+        let cost = rs_f64(rows, i, 4, 0.0)
+        let profit = round2(revenue - cost)
+        let margin = margin_of(profit, revenue)
+        let o = "{\"productId\":"
+        push_json_opt_i64(mut o, pid)
+        o.push(",\"name\":")
+        o.push(json_str(name))
+        o.push(",\"quantity\":")
+        push_json_f64(mut o, qty)
+        o.push(",\"revenue\":")
+        push_json_f64(mut o, revenue)
+        o.push(",\"profit\":")
+        push_json_f64(mut o, profit)
+        o.push(",\"margin\":")
+        push_json_f64(mut o, margin)
+        o.push("}")
+        let key = if sort == "quantity" { qty } else if sort == "profit" { profit } else { revenue }
+        entries.push(SortEntry { key, json: o })
+    }
+    sorted_json_desc(entries, limit.to_u64())
+}
+
+// ---------------- analytics:payment ----------------
+
+pub fn handle_analytics_payment(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let from = match field_of(obj, "from") { .Some(v) => v_iso_datetime(v)?, .None => fail err_400("Required") }
+    let to = match field_of(obj, "to") { .Some(v) => v_iso_datetime(v)?, .None => fail err_400("Required") }
+    let rp: [bsqlite.OwnedVal; 2] = [bsqlite.OwnedVal.text(from), bsqlite.OwnedVal.text(to)]
+    let sql = "SELECT payment_method, SUM(total) FROM sales WHERE created_at >= ? AND created_at <= ? AND status = 'completed' GROUP BY payment_method"
+    let rows = db.query_params(sql, rp) catch { e => fail err_500(bsqlite.error_text(e)) }
+    let total = 0.0
+    for i in 0..rows.len() {
+        total += rs_f64(rows, i, 1, 0.0)
+    }
+    let entries: Vec<SortEntry> = []
+    for i in 0..rows.len() {
+        let method = rs_str(rows, i, 0)
+        let raw = rs_f64(rows, i, 1, 0.0)
+        let revenue = round2(raw)
+        let share = if total > 0.0 { (raw / total) * 100.0 } else { 0.0 }
+        let o = "{\"method\":"
+        o.push(json_str(method))
+        o.push(",\"revenue\":")
+        push_json_f64(mut o, revenue)
+        o.push(",\"share\":")
+        push_json_f64(mut o, share)
+        o.push("}")
+        entries.push(SortEntry { key: revenue, json: o })
+    }
+    let n = entries.len()
+    sorted_json_desc(entries, n)
+}
+
+// ---------------- analytics:category ----------------
+
+pub fn handle_analytics_category(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let from = match field_of(obj, "from") { .Some(v) => v_iso_datetime(v)?, .None => fail err_400("Required") }
+    let to = match field_of(obj, "to") { .Some(v) => v_iso_datetime(v)?, .None => fail err_400("Required") }
+    let rp: [bsqlite.OwnedVal; 2] = [bsqlite.OwnedVal.text(from), bsqlite.OwnedVal.text(to)]
+    let sql = "SELECT p.category_id, c.name, COALESCE(SUM(si.line_total), 0), COALESCE(SUM(si.qty * si.unit_cost), 0) FROM sale_items si INNER JOIN sales s ON si.sale_id = s.id LEFT JOIN products p ON si.product_id = p.id LEFT JOIN categories c ON p.category_id = c.id WHERE s.created_at >= ? AND s.created_at <= ? AND s.status = 'completed' GROUP BY p.category_id, c.name"
+    let rows = db.query_params(sql, rp) catch { e => fail err_500(bsqlite.error_text(e)) }
+    let entries: Vec<SortEntry> = []
+    for i in 0..rows.len() {
+        let cid = rs_opt_i64(rows, i, 0)
+        let name = rs_opt_str(rows, i, 1) ?? ""
+        let revenue = round2(rs_f64(rows, i, 2, 0.0))
+        let cost = round2(rs_f64(rows, i, 3, 0.0))
+        let profit = round2(revenue - cost)
+        let margin = margin_of(profit, revenue)
+        let o = "{\"categoryId\":"
+        push_json_opt_i64(mut o, cid)
+        o.push(",\"name\":")
+        o.push(json_str(name))
+        o.push(",\"revenue\":")
+        push_json_f64(mut o, revenue)
+        o.push(",\"cost\":")
+        push_json_f64(mut o, cost)
+        o.push(",\"profit\":")
+        push_json_f64(mut o, profit)
+        o.push(",\"margin\":")
+        push_json_f64(mut o, margin)
+        o.push("}")
+        entries.push(SortEntry { key: profit, json: o })
+    }
+    let n = entries.len()
+    sorted_json_desc(entries, n)
+}
+
+// ---------------- analytics:revenue-trend ----------------
+
+pub fn handle_analytics_revenue_trend(mut db: bsqlite.Database, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let obj = as_object(move payload)?
+    let months = match field_of(obj, "months") {
+        .Some(v) => v_int_range(v, 1, 24)?
+        .None => 6
+    }
+    let now = now_ns()
+    let zone = now_zone_offset_s()
+    let base_idx = local_month_index(now, zone)
+    let out = "["
+    let i = months - 1
+    while i >= 0 {
+        let idx = base_idx - i
+        let start_ns = month_start_ns(idx, zone)
+        let end_ns = month_start_ns(idx + 1, zone)
+        let from = to_iso_ms(start_ns)
+        let to = to_iso_ms(end_ns)
+        let rp: [bsqlite.OwnedVal; 2] = [bsqlite.OwnedVal.text(from), bsqlite.OwnedVal.text(to)]
+        let rrows = db.query_params("SELECT COALESCE(SUM(total), 0) FROM sales WHERE created_at >= ? AND created_at <= ? AND status = 'completed'", rp) catch {
+            e => fail err_500(bsqlite.error_text(e))
+        }
+        let raw_revenue = if rrows.len() > 0 { rs_f64(rrows, 0, 0, 0.0) } else { 0.0 }
+        let crows = db.query_params("SELECT COALESCE(SUM(si.qty * si.unit_cost), 0) FROM sale_items si INNER JOIN sales s ON si.sale_id = s.id WHERE s.created_at >= ? AND s.created_at <= ? AND s.status = 'completed'", rp) catch {
+            e => fail err_500(bsqlite.error_text(e))
+        }
+        let raw_cogs = if crows.len() > 0 { rs_f64(crows, 0, 0, 0.0) } else { 0.0 }
+        if i < months - 1 { out.push(",") }
+        out.push("{\"month\":")
+        out.push(json_str(month_label(idx)))
+        out.push(",\"revenue\":")
+        push_json_f64(mut out, round2(raw_revenue))
+        out.push(",\"profit\":")
+        push_json_f64(mut out, round2(raw_revenue - raw_cogs))
+        out.push("}")
+        i -= 1
+    }
+    out.push("]")
+    out
+}
+
+// ---------------- analytics:inventory-overview ----------------
+
+pub fn handle_analytics_inventory_overview(mut db: bsqlite.Database) -> str needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let now = now_ns()
+    let zone = now_zone_offset_s()
+    let midnight_ns = local_today_start_ns(now, zone)
+    let midnight_iso = to_iso_ms(midnight_ns)
+    let tp: [bsqlite.OwnedVal; 1] = [bsqlite.OwnedVal.text(midnight_iso)]
+    let trows = db.query_params("SELECT COALESCE(SUM(total), 0) FROM sales WHERE created_at >= ? AND status = 'completed'", tp) catch {
+        e => fail err_500(bsqlite.error_text(e))
+    }
+    let today_raw = if trows.len() > 0 { rs_f64(trows, 0, 0, 0.0) } else { 0.0 }
+
+    let arows = db.query("SELECT COUNT(*), COALESCE(SUM(CASE WHEN stock_qty <= min_stock THEN 1 ELSE 0 END), 0), COALESCE(SUM(stock_qty * cost_price), 0) FROM products WHERE archived_at IS NULL") catch {
+        e => fail err_500(bsqlite.error_text(e))
+    }
+    let total_products = if arows.len() > 0 { rs_i64(arows, 0, 0, 0) } else { 0 }
+    let low_stock_items = if arows.len() > 0 { rs_i64(arows, 0, 1, 0) } else { 0 }
+    let inventory_value = round2(if arows.len() > 0 { rs_f64(arows, 0, 2, 0.0) } else { 0.0 })
+
+    let cur_month = local_month_index(now, zone)
+    let month_start = to_iso_ms(month_start_ns(cur_month, zone))
+    let mp: [bsqlite.OwnedVal; 1] = [bsqlite.OwnedVal.text(month_start)]
+    let carows = db.query_params("SELECT COALESCE(SUM(si.qty * si.unit_cost), 0) FROM sale_items si INNER JOIN sales s ON si.sale_id = s.id WHERE s.created_at >= ? AND s.status = 'completed'", mp) catch {
+        e => fail err_500(bsqlite.error_text(e))
+    }
+    let raw_cogs = if carows.len() > 0 { rs_f64(carows, 0, 0, 0.0) } else { 0.0 }
+    let turnover = if inventory_value > 0.0 { raw_cogs / inventory_value } else { 0.0 }
+
+    let out = "{\"totalProducts\":"
+    push_json_int(mut out, total_products)
+    out.push(",\"lowStockItems\":")
+    push_json_int(mut out, low_stock_items)
+    out.push(",\"todaySales\":")
+    push_json_f64(mut out, round2(today_raw))
+    out.push(",\"inventoryValue\":")
+    push_json_f64(mut out, inventory_value)
+    out.push(",\"turnover\":")
+    push_json_f64(mut out, turnover)
+    out.push(",\"monthCogs\":")
+    push_json_f64(mut out, round2(raw_cogs))
+    out.push("}")
+    out
+}
+
+// ---------------- Dispatch ----------------
+
+pub fn dispatch(mut db: bsqlite.Database, channel: str, move payload: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, Win, Runtime, Updater, http.Client } fails { ApiError } {
+    if channel == "app:ping" { return "\"pong\"" }
+    if channel == "app:version" { return "\"${APP_VERSION}\"" }
+    if channel == "app:stop" { return handle_app_stop() }
+    if channel == "app:restart" { return handle_app_restart() }
+    if channel == "network:enable-firewall" { return handle_enable_firewall() }
+    if channel == "settings:update" { return handle_settings_update_channel(mut db, move payload)? }
+    if channel == "db:reset" { return handle_db_reset_channel(mut db)? }
+    if channel == "db:dir" { return handle_db_dir() }
+    if channel == "db:select-dir" { return handle_db_select_dir() }
+    if channel == "db:set-dir" { return handle_db_set_dir(move payload)? }
+    if channel == "db:open-dir" { return handle_db_open_dir() }
+    if channel == "backup:dir" { return handle_backup_dir(mut db)? }
+    if channel == "backup:select-dir" { return handle_backup_select_dir(mut db)? }
+    if channel == "backup:open-dir" { return handle_backup_open_dir(mut db)? }
+    if channel == "backup:export-json" { return handle_backup_export_json(mut db)? }
+    if channel == "backup:export-excel" { return handle_backup_export_excel(mut db)? }
+    if channel == "backup:import-json" { return handle_backup_import_json(mut db)? }
+    if channel == "backup:import-excel" { return handle_backup_import_excel(mut db)? }
+    if channel == "backup:import-legacy-excel" { return handle_backup_import_legacy_excel(mut db)? }
+    if channel == "backup:quick" { return handle_backup_quick(mut db)? }
+    if channel == "backup:status" { return handle_backup_status_channel(mut db)? }
+    if channel == "updater:check" { return handle_updater_check() }
+    if channel == "updater:download" { return handle_updater_download() }
+    if channel == "updater:progress" { return handle_updater_progress() }
+    if channel == "updater:install" { return handle_updater_install() }
+    if channel == "products:create" { return handle_products_create(mut db, move payload)? }
+    if channel == "products:update" { return handle_products_update(mut db, move payload)? }
+    if channel == "products:archive" { return handle_products_archive(mut db, move payload)? }
+    if channel == "products:restore" { return handle_products_restore(mut db, move payload)? }
+    if channel == "stock:adjust" { return handle_stock_adjust(mut db, move payload)? }
+    if channel == "stock:history" { return handle_stock_history(mut db, move payload)? }
+    if channel == "categories:create" { return handle_categories_create(mut db, move payload)? }
+    if channel == "categories:update" { return handle_categories_update(mut db, move payload)? }
+    if channel == "categories:delete" { return handle_categories_delete(mut db, move payload)? }
+    if channel == "suppliers:create" { return handle_suppliers_create(mut db, move payload)? }
+    if channel == "suppliers:update" { return handle_suppliers_update(mut db, move payload)? }
+    if channel == "suppliers:delete" { return handle_suppliers_delete(mut db, move payload)? }
+    if channel == "expenses:list" { return handle_expenses_list(mut db, move payload)? }
+    if channel == "expenses:create" { return handle_expenses_create(mut db, move payload)? }
+    if channel == "expenses:update" { return handle_expenses_update(mut db, move payload)? }
+    if channel == "expenses:delete" { return handle_expenses_delete(mut db, move payload)? }
+    if channel == "expense-categories:list" { return handle_expense_categories_list(mut db)? }
+    if channel == "expense-categories:create" { return handle_expense_categories_create(mut db, move payload)? }
+    if channel == "expense-categories:update" { return handle_expense_categories_update(mut db, move payload)? }
+    if channel == "expense-categories:delete" { return handle_expense_categories_delete(mut db, move payload)? }
+    if channel == "sales:cancel" { return handle_sales_cancel(mut db, move payload)? }
+    if channel == "sales:update-date" { return handle_sales_update_date(mut db, move payload)? }
+    if channel == "settings:get" { return handle_settings_get(mut db)? }
+    if channel == "products:list" { return handle_products_list(mut db, move payload)? }
+    if channel == "products:search" { return handle_products_search(mut db, move payload)? }
+    if channel == "categories:list" { return handle_categories_list(mut db)? }
+    if channel == "suppliers:list" { return handle_suppliers_list(mut db)? }
+    if channel == "sales:list" { return handle_sales_list(mut db, move payload)? }
+    if channel == "sales:get" { return handle_sales_get(mut db, move payload)? }
+    if channel == "sales:complete" { return handle_sales_complete(mut db, move payload)? }
+    if channel == "analytics:financial" { return handle_analytics_financial(mut db, move payload)? }
+    if channel == "analytics:top-products" { return handle_analytics_top_products(mut db, move payload)? }
+    if channel == "analytics:payment" { return handle_analytics_payment(mut db, move payload)? }
+    if channel == "analytics:category" { return handle_analytics_category(mut db, move payload)? }
+    if channel == "analytics:revenue-trend" { return handle_analytics_revenue_trend(mut db, move payload)? }
+    if channel == "analytics:inventory-overview" { return handle_analytics_inventory_overview(mut db)? }
+    if channel == "analytics:supplier" { return handle_analytics_supplier(mut db, move payload)? }
+    if channel == "analytics:card-fees" { return handle_analytics_card_fees(mut db, move payload)? }
+    if channel == "analytics:expenses" { return handle_analytics_expenses(mut db, move payload)? }
+    if channel == "analytics:reorder" { return handle_analytics_reorder(mut db)? }
+    if channel == "analytics:dead-stock" { return handle_analytics_dead_stock(mut db, move payload)? }
+    if channel == "analytics:basket" { return handle_analytics_basket(mut db, move payload)? }
+    if channel == "analytics:discounts" { return handle_analytics_discounts(mut db, move payload)? }
+    if channel == "analytics:monthly-expenses" { return handle_analytics_monthly_expenses(mut db, move payload)? }
+    if channel == "analytics:inventory-value" { return handle_analytics_inventory_value(mut db, move payload)? }
+    if channel == "analytics:weekday" { return handle_analytics_weekday(mut db, move payload)? }
+    if channel == "analytics:monthly" { return handle_analytics_monthly(mut db, move payload)? }
+    if channel == "analytics:hourly" { return handle_analytics_hourly(mut db, move payload)? }
+    if channel == "analytics:affinity" { return handle_analytics_affinity(mut db, move payload)? }
+    if channel == "analytics:low-margin" { return handle_analytics_low_margin(mut db, move payload)? }
+    if channel == "analytics:year-comparison" { return handle_analytics_year_comparison(mut db, move payload)? }
+    fail ApiError { status: 404u16, msg: "Unknown channel: ${channel}" }
+}

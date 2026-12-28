@@ -1,0 +1,211 @@
+namespace inventory_blood_backend
+
+// Feature tests for the Windows integration port: updater checksum parsing,
+// JSON/Excel backup round-trips and the legacy Excel mapping.
+
+fn checksum_listing() -> str {
+    let h1 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let h2 = "FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210"
+    "${h1}  Inventory-Pro-Setup-1.3.19.exe\n${h2} *checksums.txt\nbad-line  Inventory-Pro-Setup-1.3.18.exe\n"
+}
+
+test "parse_checksum matches release entries" {
+    let listing = checksum_listing()
+    let hit = parse_checksum(listing.clone(), "Inventory-Pro-Setup-1.3.19.exe")
+    match hit {
+        .Some(hash) => assert hash == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        .None => assert false
+    }
+    match parse_checksum(listing.clone(), "inventory-pro-setup-1.3.19.EXE") {
+        .Some(_) => {}
+        .None => assert false
+    }
+    let star = parse_checksum(listing.clone(), "checksums.txt")
+    match star {
+        .Some(hash) => assert hash == "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+        .None => assert false
+    }
+    match parse_checksum(listing.clone(), "Inventory-Pro-Setup-1.3.18.exe") {
+        .Some(_) => assert false
+        .None => {}
+    }
+    match parse_checksum(listing, "other.exe") {
+        .Some(_) => assert false
+        .None => {}
+    }
+}
+
+test "JSON backup round-trip restores data and settings" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("inventory-json-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let copy = std.r#test.TempDir.join(tmp, "inventory.db")?
+        let _ = std.sys.Fs.copy_file(test_db_path(), copy)?
+        let db = open_database(copy)?
+        defer bsqlite.Database.close(move db)
+
+        let json = collect_backup_json(mut db)?
+        assert json.starts_with("{\"app\":\"inventory-pro\"")
+        assert json.contains("\"products\":[")
+        let path = std.r#test.TempDir.join(tmp, "backup.json")?
+        write_text_file(path.clone(), json)?
+
+        reset_database(mut db)?
+        let empty = db.query("SELECT COUNT(*) FROM products")?
+        assert rs_i64(empty, 0, 0, 0) == 0
+
+        let text = read_text_file(path)?
+        let counts = replace_all_json(mut db, text)?
+        assert counts.contains("\"products\":479")
+        let products = db.query("SELECT COUNT(*) FROM products")?
+        assert rs_i64(products, 0, 0, 0) == 479
+        let settings = read_settings_state(mut db)?
+        assert settings.business_name == "Bella Hobi Evi"
+        let before_stock: [bsqlite.OwnedVal; 1] = [bsqlite.OwnedVal.Int(4)]
+        let stock = db.query_params("SELECT stock_qty FROM products WHERE id = ?", before_stock)?
+        assert rs_f64(stock, 0, 0, 0.0) == 995.0
+    }
+}
+
+test "Excel backup round-trip restores data and settings" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("inventory-xlsx-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let copy = std.r#test.TempDir.join(tmp, "inventory.db")?
+        let _ = std.sys.Fs.copy_file(test_db_path(), copy)?
+        let db = open_database(copy)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("UPDATE products SET selling_price = 6333, cost_price = 900 WHERE id = 475")?
+
+        let path = std.r#test.TempDir.join(tmp, "backup.xlsx")?
+        write_excel_backup(mut db, path.clone())?
+
+        let raw = std.sys.Fs.read(path.clone())?
+        let wb = parse_xlsx(raw.view_of())?
+        assert wb.sheets.len() == 9
+        match find_sheet(wb, "Settings") {
+            .Some(_) => {}
+            .None => assert false
+        }
+        match find_sheet(wb, "SaleItems") {
+            .Some(_) => {}
+            .None => assert false
+        }
+        let products_idx = match find_sheet(wb, "Products") {
+            .Some(i) => i
+            .None => {
+                assert false
+                0u64
+            }
+        }
+        assert wb.sheets[products_idx].rows.len() == 480
+
+        reset_database(mut db)?
+        let empty = db.query("SELECT COUNT(*) FROM products")?
+        assert rs_i64(empty, 0, 0, 0) == 0
+
+        let counts = read_excel_backup(mut db, path)?
+        assert counts.contains("\"products\":479")
+        let products = db.query("SELECT COUNT(*) FROM products")?
+        assert rs_i64(products, 0, 0, 0) == 479
+        let settings = read_settings_state(mut db)?
+        assert settings.business_name == "Bella Hobi Evi"
+        let before_stock: [bsqlite.OwnedVal; 1] = [bsqlite.OwnedVal.Int(4)]
+        let stock = db.query_params("SELECT stock_qty FROM products WHERE id = ?", before_stock)?
+        assert rs_f64(stock, 0, 0, 0.0) == 995.0
+        let overrides = db.query("SELECT COUNT(*) FROM products WHERE selling_price = 6333 AND cost_price = 900")?
+        assert rs_i64(overrides, 0, 0, 0) == 1
+    }
+}
+
+fn legacy_row(move cells: Vec<Cell>) -> Vec<Cell> {
+    cells
+}
+
+fn legacy_sheet(name: str, headers: Vec<str>, rows: Vec<Vec<Cell>>) -> Sheet {
+    let all: Vec<Vec<Cell>> = []
+    let head: Vec<Cell> = []
+    for i in 0..headers.len() {
+        head.push(text_cell(headers[i]))
+    }
+    all.push(head)
+    for i in 0..rows.len() {
+        all.push(rows[i].clone())
+    }
+    Sheet { name: name.clone(), rows: all }
+}
+
+test "legacy Excel workbook maps to current backup contract" {
+    provide { std.sys.Host } {
+    let sheets: Vec<Sheet> = []
+    sheets.push(legacy_sheet("categories", ["id", "name", "description", "created_at"], [
+        legacy_row([num_cell(1.0), text_cell("Food"), empty_cell(), text_cell("2026-09-01")])
+    ]))
+    sheets.push(legacy_sheet("suppliers", ["id", "company_name", "created_at", "updated_at"], [
+        legacy_row([num_cell(2.0), text_cell("Supplier"), text_cell("2026-09-01"), text_cell("2026-09-01")])
+    ]))
+    sheets.push(legacy_sheet("products", [
+        "id", "name", "category_id", "selling_price", "cost_price", "stock_quantity",
+        "min_stock_threshold", "unit", "supplier_id", "created_at", "updated_at", "is_deleted"
+    ], [
+        legacy_row([num_cell(3.0), text_cell("Product"), num_cell(1.0), num_cell(10.0), num_cell(6.0), num_cell(4.0), num_cell(2.0), text_cell("pcs"), num_cell(2.0), text_cell("2026-09-01"), text_cell("2026-09-01"), num_cell(0.0)]),
+        legacy_row([num_cell(9.0), text_cell("No History Product"), num_cell(1.0), num_cell(20.0), num_cell(12.0), num_cell(2.0), num_cell(1.0), text_cell("pcs"), empty_cell(), text_cell("2026-09-01"), text_cell("2026-09-01"), num_cell(0.0)])
+    ]))
+    sheets.push(legacy_sheet("sales", [
+        "id", "receipt_number", "subtotal", "tax_amount", "discount_amount", "total_amount",
+        "payment_method", "cash_amount", "card_amount", "change_amount", "is_returned", "created_at", "updated_at"
+    ], [
+        legacy_row([num_cell(4.0), text_cell("INV-1"), num_cell(100.0), num_cell(0.0), num_cell(15.0), num_cell(85.0), text_cell("cash"), num_cell(85.0), num_cell(0.0), num_cell(0.0), num_cell(0.0), text_cell("2026-09-01T12:00:00Z"), text_cell("2026-09-01T12:00:00Z")])
+    ]))
+    sheets.push(legacy_sheet("sale_items", [
+        "id", "sale_id", "product_id", "product_name", "quantity", "unit_price",
+        "discount_amount", "total_price", "historical_cost_price"
+    ], [
+        legacy_row([num_cell(5.0), num_cell(4.0), num_cell(3.0), text_cell("Product"), num_cell(1.0), num_cell(100.0), num_cell(0.0), num_cell(100.0), num_cell(6.0)])
+    ]))
+    sheets.push(legacy_sheet("stock_adjustments", [
+        "id", "product_id", "quantity_change", "adjustment_type", "reason", "reference", "created_at"
+    ], [
+        legacy_row([num_cell(6.0), num_cell(3.0), num_cell(-1.0), text_cell("sale"), text_cell("Sold"), text_cell("INV-1"), text_cell("2026-09-01T12:00:00Z")]),
+        legacy_row([empty_cell(), num_cell(999.0), num_cell(2.0), text_cell("add"), text_cell("Orphan"), text_cell("REF-X"), text_cell("2026-09-03T00:00:00Z")])
+    ]))
+    sheets.push(legacy_sheet("product_price_history", [
+        "id", "product_id", "selling_price", "cost_price", "change_type", "reason", "created_at"
+    ], [
+        legacy_row([num_cell(1.0), num_cell(3.0), num_cell(12.0), num_cell(7.0), text_cell("both"), text_cell("Price update"), text_cell("2026-09-02T12:00:00Z")]),
+        legacy_row([empty_cell(), num_cell(3.0), num_cell(15.0), num_cell(8.0), text_cell("both"), text_cell("Null id price"), text_cell("2026-09-03T00:00:00Z")])
+    ]))
+    sheets.push(legacy_sheet("settings", ["key", "value", "type"], [
+        legacy_row([text_cell("currency"), text_cell("try"), text_cell("string")]),
+        legacy_row([text_cell("date_format"), text_cell("dd/mm/yyyy"), text_cell("string")]),
+        legacy_row([text_cell("enable_notifications"), text_cell("false"), text_cell("boolean")]),
+        legacy_row([text_cell("business_name"), text_cell("Test Store"), text_cell("string")]),
+        legacy_row([text_cell("show_logo"), text_cell("false"), text_cell("string")])
+    ]))
+    sheets.push(legacy_sheet("expense_categories", ["id", "name", "description", "created_at"], [
+        legacy_row([num_cell(7.0), text_cell("Rent"), empty_cell(), text_cell("2026-09-01")])
+    ]))
+    sheets.push(legacy_sheet("expenses", [
+        "id", "reference_number", "description", "amount", "category_id", "expense_date",
+        "payment_method", "created_at", "updated_at"
+    ], [
+        legacy_row([num_cell(8.0), text_cell("REF-1"), text_cell("Rent"), num_cell(50.0), num_cell(7.0), text_cell("2026-09-01"), text_cell("transfer"), text_cell("2026-09-01"), text_cell("2026-09-01")]),
+        legacy_row([num_cell(9.0), text_cell("REF-2"), text_cell("Bank fee"), num_cell(20.0), num_cell(7.0), text_cell("2026-09-02"), text_cell("bankTransfer"), text_cell("2026-09-02"), text_cell("2026-09-02")])
+    ]))
+
+    let wb = Workbook { sheets: sheets }
+    let backup = legacy_workbook_to_backup(wb, now_ns())?
+    assert backup.contains("\"name\":\"Test Store\"")
+    assert backup.contains("\"currency\":\"TRY\"")
+    assert backup.contains("\"dateFormat\":\"DD/MM/YYYY\"")
+    assert backup.contains("\"lowStockNotifications\":false")
+    assert backup.contains("\"receipt_no\":\"INV-1\"")
+    assert backup.contains("\"discount\":15")
+    assert backup.contains("\"unit_cost\":6")
+    assert backup.contains("\"reference\":\"REF-1\"")
+    assert backup.contains("\"payment_method\":\"bank\"")
+    assert backup.contains("\"type\":\"price_both\"")
+    assert backup.contains("\"type\":\"initial\"")
+    assert backup.contains("\"qty_change\":5")
+    }
+}

@@ -1,0 +1,592 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  SQLite access + settings reading (same file/schema as app)
+// ============================================================
+
+fn join_inventory_file(dir: str) -> str {
+    let d = dir.trim()
+    if d.len() == 0 { return "" }
+    let last = d.byte(d.len() - 1)
+    if last == 92u8 || last == 47u8 {
+        "${d}inventory.db"
+    } else {
+        "${d}\\inventory.db"
+    }
+}
+
+fn dir_of_exe() -> str needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() == 0 { return "" }
+    let exe = args[0].clone()
+    let cut: i64 = -1
+    for i in 0..exe.len() {
+        let b = exe.byte(i)
+        if b == 92u8 || b == 47u8 { cut = i.to_i64() }
+    }
+    if cut < 0 { return "" }
+    exe[0..cut.to_u64()].clone()
+}
+
+fn read_location_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    if raw.len() > 0 { .Some(raw) } else { .None }
+}
+
+fn read_location_text() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    match read_location_file("db-location.json") {
+        .Some(raw) => .Some(raw)
+        .None => {
+            let exe_dir = dir_of_exe()
+            if exe_dir.len() == 0 { return .None }
+            read_location_file("${exe_dir}\\db-location.json")
+        }
+    }
+}
+
+pub fn resolve_db_path() -> str needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.Env.var("INVENTORY_DATA_DIR") {
+        .Some(v) => {
+            let p = join_inventory_file(v)
+            if p.len() > 0 { return p }
+        }
+        .None => {}
+    }
+    let raw = match read_location_text() {
+        .Some(s) => s
+        .None => ""
+    }
+    if raw.len() > 0 {
+        let parsed = std.json.Value.parse(raw) catch {
+            std.json.Bad { .. } => std.json.Value.Null
+        }
+        let dir_opt = field_of(parsed, "dir")
+        match dir_opt {
+            .Some(dv) => match dv.as_str() {
+                .Some(ds) => {
+                    let p = join_inventory_file(ds)
+                    if p.len() > 0 { return p }
+                }
+                .None => {}
+            }
+            .None => {}
+        }
+    }
+    join_inventory_file(user_data_dir())
+}
+
+pub fn open_database(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw_trusted(path)?
+    let pragmas = [
+        "PRAGMA foreign_keys = ON",
+        "PRAGMA busy_timeout = 5000",
+        "PRAGMA journal_mode = WAL",
+        "PRAGMA synchronous = NORMAL",
+        "PRAGMA cache_size = -8000"
+    ]
+    for i in 0..pragmas.len() {
+        let _ = db.exec(pragmas[i]) catch {
+            e => {
+                bsqlite.Database.close(move db)
+                fail e
+            }
+        }
+    }
+    let schema = [
+        "CREATE TABLE IF NOT EXISTS `categories` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `name` text NOT NULL, `description` text, `created_at` text NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS `suppliers` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `company_name` text NOT NULL, `contact_person` text, `phone` text, `email` text, `address` text, `created_at` text NOT NULL, `updated_at` text NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS `expense_categories` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `name` text NOT NULL, `description` text, `created_at` text NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS `expenses` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `date` text NOT NULL, `amount` real NOT NULL, `description` text NOT NULL, `category_id` integer, `payment_method` text DEFAULT 'cash' NOT NULL, `recipient` text, `reference` text, `notes` text, `created_at` text NOT NULL, `updated_at` text NOT NULL, FOREIGN KEY (`category_id`) REFERENCES `expense_categories`(`id`) ON UPDATE no action ON DELETE no action)",
+        "CREATE TABLE IF NOT EXISTS `sales` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `receipt_no` text NOT NULL, `created_at` text NOT NULL, `subtotal` real NOT NULL, `discount` real DEFAULT 0 NOT NULL, `total` real NOT NULL, `payment_method` text NOT NULL, `cash_amount` real, `card_amount` real, `change_amount` real DEFAULT 0 NOT NULL, `status` text DEFAULT 'completed' NOT NULL, `canceled_at` text)",
+        "CREATE TABLE IF NOT EXISTS `sale_items` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `sale_id` integer NOT NULL, `product_id` integer, `product_name` text NOT NULL, `unit` text NOT NULL, `qty` real NOT NULL, `unit_price` real NOT NULL, `line_total` real NOT NULL, `unit_cost` real DEFAULT 0 NOT NULL, FOREIGN KEY (`sale_id`) REFERENCES `sales`(`id`) ON UPDATE no action ON DELETE no action)",
+        "CREATE TABLE IF NOT EXISTS `stock_adjustments` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `product_id` integer, `qty_change` real NOT NULL, `type` text NOT NULL, `reason` text DEFAULT '' NOT NULL, `created_at` text NOT NULL, `cost_price` real, `selling_price` real)",
+        "CREATE TABLE IF NOT EXISTS `settings` (`key` text PRIMARY KEY NOT NULL, `value` text NOT NULL, `updated_at` text NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS `products` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `name` text NOT NULL, `barcode` text, `category_id` integer, `unit` text DEFAULT 'pcs' NOT NULL, `selling_price` real DEFAULT 0 NOT NULL, `cost_price` real DEFAULT 0 NOT NULL, `stock_qty` real DEFAULT 0 NOT NULL, `min_stock` real DEFAULT 5 NOT NULL, `supplier_id` integer, `description` text, `archived_at` text, `created_at` text NOT NULL, `updated_at` text NOT NULL, FOREIGN KEY (`category_id`) REFERENCES `categories`(`id`) ON UPDATE no action ON DELETE no action)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS `products_barcode_unique` ON `products` (`barcode`)",
+        "CREATE INDEX IF NOT EXISTS `products_category_idx` ON `products` (`category_id`)",
+        "CREATE INDEX IF NOT EXISTS `products_supplier_idx` ON `products` (`supplier_id`)",
+        "CREATE INDEX IF NOT EXISTS `products_archived_idx` ON `products` (`archived_at`)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS `sales_receipt_no_unique` ON `sales` (`receipt_no`)",
+        "CREATE INDEX IF NOT EXISTS `sales_created_at_idx` ON `sales` (`created_at`)",
+        "CREATE INDEX IF NOT EXISTS `sales_status_created_idx` ON `sales` (`status`, `created_at`)",
+        "CREATE INDEX IF NOT EXISTS `sale_items_sale_id_idx` ON `sale_items` (`sale_id`)",
+        "CREATE INDEX IF NOT EXISTS `sale_items_product_idx` ON `sale_items` (`product_id`)",
+        "CREATE INDEX IF NOT EXISTS `stock_adjustments_product_idx` ON `stock_adjustments` (`product_id`)",
+        "CREATE INDEX IF NOT EXISTS `stock_adjustments_created_idx` ON `stock_adjustments` (`created_at`)",
+        "CREATE INDEX IF NOT EXISTS `expenses_date_idx` ON `expenses` (`date`)"
+    ]
+    for i in 0..schema.len() {
+        let _ = db.exec(schema[i]) catch {
+            e => {
+                bsqlite.Database.close(move db)
+                fail e
+            }
+        }
+    }
+    db
+}
+
+// ---------------- Row helpers ----------------
+
+pub fn rs_is_null(rs: bsqlite.RowSet, r: u64, c: u64) -> bool {
+    match rs.cell(r, c) {
+        .Some(v) => v.is_null()
+        .None => true
+    }
+}
+
+pub fn rs_str(rs: bsqlite.RowSet, r: u64, c: u64) -> str {
+    match rs.cell(r, c) {
+        .Some(v) => match v.as_str() {
+            .Some(s) => s.clone()
+            .None => ""
+        }
+        .None => ""
+    }
+}
+
+pub fn rs_opt_str(rs: bsqlite.RowSet, r: u64, c: u64) -> Option<str> {
+    match rs.cell(r, c) {
+        .Some(v) => match v.as_str() {
+            .Some(s) => .Some(s.clone())
+            .None => .None
+        }
+        .None => .None
+    }
+}
+
+pub fn rs_i64(rs: bsqlite.RowSet, r: u64, c: u64, fallback: i64) -> i64 {
+    match rs.cell(r, c) {
+        .Some(v) => match v {
+            .Int(n) => n
+            .Real(f) => f.to_i64()
+            _ => fallback
+        }
+        .None => fallback
+    }
+}
+
+pub fn rs_opt_i64(rs: bsqlite.RowSet, r: u64, c: u64) -> Option<i64> {
+    match rs.cell(r, c) {
+        .Some(v) => match v {
+            .Int(n) => .Some(n)
+            .Real(f) => .Some(f.to_i64())
+            _ => .None
+        }
+        .None => .None
+    }
+}
+
+pub fn rs_f64(rs: bsqlite.RowSet, r: u64, c: u64, fallback: f64) -> f64 {
+    match rs.cell(r, c) {
+        .Some(v) => match v {
+            .Real(f) => f
+            .Int(n) => n.to_f64()
+            _ => fallback
+        }
+        .None => fallback
+    }
+}
+
+pub fn rs_opt_f64(rs: bsqlite.RowSet, r: u64, c: u64) -> Option<f64> {
+    match rs.cell(r, c) {
+        .Some(v) => match v {
+            .Real(f) => .Some(f)
+            .Int(n) => .Some(n.to_f64())
+            _ => .None
+        }
+        .None => .None
+    }
+}
+
+// ---------------- Settings ----------------
+
+pub struct SettingsState {
+    pub language: str
+    pub currency: str
+    pub date_format: str
+    pub low_stock_notifications: bool
+    pub card_fee_percent: f64
+    pub scheduled_backup: bool
+    pub scheduled_backup_last_at: Option<str>
+    pub backup_dir: str
+    pub network_access: bool
+    pub auto_start_on_login: bool
+    pub business_name: str
+    pub business_address: str
+    pub business_phone: str
+    pub business_email: str
+    pub business_tax_id: str
+    pub receipt_header: str
+    pub receipt_footer: str
+    pub receipt_show_logo: bool
+}
+
+pub fn default_settings_state() -> SettingsState {
+    SettingsState {
+        language: "en"
+        currency: "USD"
+        date_format: "MM/DD/YYYY"
+        low_stock_notifications: true
+        card_fee_percent: 0.68
+        scheduled_backup: false
+        scheduled_backup_last_at: .None
+        backup_dir: ""
+        network_access: false
+        auto_start_on_login: false
+        business_name: ""
+        business_address: ""
+        business_phone: ""
+        business_email: ""
+        business_tax_id: ""
+        receipt_header: ""
+        receipt_footer: "Thank you for your purchase!"
+        receipt_show_logo: false
+    }
+}
+
+fn json_field_str(obj: std.json.Value, key: str) -> Option<str> {
+    match field_of(obj, key) {
+        .Some(v) => match v.as_str() {
+            .Some(s) => .Some(s.clone())
+            .None => .None
+        }
+        .None => .None
+    }
+}
+
+fn json_field_bool(obj: std.json.Value, key: str) -> Option<bool> {
+    match field_of(obj, key) {
+        .Some(v) => v.as_bool()
+        .None => .None
+    }
+}
+
+fn json_field_f64(obj: std.json.Value, key: str) -> Option<f64> {
+    match field_of(obj, key) {
+        .Some(v) => v.as_f64()
+        .None => .None
+    }
+}
+
+fn apply_general_row(mut st: SettingsState, value: str) {
+    let obj = std.json.Value.parse(value) catch {
+        std.json.Bad { .. } => return
+    }
+    if !obj.is_object() { return }
+    match json_field_str(obj, "language") { .Some(v) => st.language = v, .None => {} }
+    match json_field_str(obj, "currency") { .Some(v) => st.currency = v, .None => {} }
+    match json_field_str(obj, "dateFormat") { .Some(v) => st.date_format = v, .None => {} }
+    match json_field_bool(obj, "lowStockNotifications") { .Some(v) => st.low_stock_notifications = v, .None => {} }
+    match json_field_f64(obj, "cardFeePercent") { .Some(v) => st.card_fee_percent = v, .None => {} }
+    match json_field_bool(obj, "scheduledBackup") {
+        .Some(v) => st.scheduled_backup = v
+        .None => {
+            match json_field_bool(obj, "autoBackup") {
+                .Some(v) => st.scheduled_backup = v
+                .None => {
+                    match json_field_bool(obj, "backupOnClose") {
+                        .Some(v) => st.scheduled_backup = v
+                        .None => {}
+                    }
+                }
+            }
+        }
+    }
+    match field_of(obj, "scheduledBackupLastAt") {
+        .Some(v) => match v.as_str() {
+            .Some(s) => st.scheduled_backup_last_at = .Some(s.clone())
+            .None => st.scheduled_backup_last_at = .None
+        }
+        .None => {}
+    }
+    match json_field_str(obj, "backupDir") { .Some(v) => st.backup_dir = v, .None => {} }
+    match json_field_bool(obj, "networkAccess") { .Some(v) => st.network_access = v, .None => {} }
+    match json_field_bool(obj, "autoStartOnLogin") { .Some(v) => st.auto_start_on_login = v, .None => {} }
+}
+
+fn apply_business_row(mut st: SettingsState, value: str) {
+    let obj = std.json.Value.parse(value) catch {
+        std.json.Bad { .. } => return
+    }
+    if !obj.is_object() { return }
+    match json_field_str(obj, "name") { .Some(v) => st.business_name = v, .None => {} }
+    match json_field_str(obj, "address") { .Some(v) => st.business_address = v, .None => {} }
+    match json_field_str(obj, "phone") { .Some(v) => st.business_phone = v, .None => {} }
+    match json_field_str(obj, "email") { .Some(v) => st.business_email = v, .None => {} }
+    match json_field_str(obj, "taxId") { .Some(v) => st.business_tax_id = v, .None => {} }
+}
+
+fn apply_receipt_row(mut st: SettingsState, value: str) {
+    let obj = std.json.Value.parse(value) catch {
+        std.json.Bad { .. } => return
+    }
+    if !obj.is_object() { return }
+    match json_field_str(obj, "header") { .Some(v) => st.receipt_header = v, .None => {} }
+    match json_field_str(obj, "footer") { .Some(v) => st.receipt_footer = v, .None => {} }
+    match json_field_bool(obj, "showLogo") { .Some(v) => st.receipt_show_logo = v, .None => {} }
+}
+
+pub fn read_settings_state(mut db: bsqlite.Database) -> SettingsState needs { std.sys.Fs } fails { ApiError } {
+    let st = default_settings_state()
+    let rows = db.query("SELECT key, value FROM settings") catch {
+        e => fail err_500(bsqlite.error_text(e))
+    }
+    for i in 0..rows.len() {
+        let k = rs_str(rows, i, 0)
+        let v = rs_str(rows, i, 1)
+        if k == "general" {
+            apply_general_row(mut st, v)
+        } else if k == "business" {
+            apply_business_row(mut st, v)
+        } else if k == "receipt" {
+            apply_receipt_row(mut st, v)
+        }
+    }
+    st
+}
+
+pub fn settings_json(mut db: bsqlite.Database) -> str needs { std.sys.Fs } fails { ApiError } {
+    let st = read_settings_state(mut db)?
+    let out = "{\"general\":{\"language\":"
+    out.push(json_str(st.language))
+    out.push(",\"currency\":")
+    out.push(json_str(st.currency))
+    out.push(",\"dateFormat\":")
+    out.push(json_str(st.date_format))
+    out.push(",\"lowStockNotifications\":")
+    out.push(if st.low_stock_notifications { "true" } else { "false" })
+    out.push(",\"cardFeePercent\":")
+    push_json_f64(mut out, st.card_fee_percent)
+    out.push(",\"scheduledBackup\":")
+    out.push(if st.scheduled_backup { "true" } else { "false" })
+    out.push(",\"scheduledBackupLastAt\":")
+    match st.scheduled_backup_last_at {
+        .Some(s) => out.push(json_str(s))
+        .None => out.push("null")
+    }
+    out.push(",\"backupDir\":")
+    out.push(json_str(st.backup_dir))
+    out.push(",\"networkAccess\":")
+    out.push(if st.network_access { "true" } else { "false" })
+    out.push(",\"autoStartOnLogin\":")
+    out.push(if st.auto_start_on_login { "true" } else { "false" })
+    out.push("},\"business\":{\"name\":")
+    out.push(json_str(st.business_name))
+    out.push(",\"address\":")
+    out.push(json_str(st.business_address))
+    out.push(",\"phone\":")
+    out.push(json_str(st.business_phone))
+    out.push(",\"email\":")
+    out.push(json_str(st.business_email))
+    out.push(",\"taxId\":")
+    out.push(json_str(st.business_tax_id))
+    out.push("},\"receipt\":{\"header\":")
+    out.push(json_str(st.receipt_header))
+    out.push(",\"footer\":")
+    out.push(json_str(st.receipt_footer))
+    out.push(",\"showLogo\":")
+    out.push(if st.receipt_show_logo { "true" } else { "false" })
+    out.push("}}")
+    out
+}
+
+pub fn general_section_json(st: SettingsState) -> str {
+    let out = "{\"language\":"
+    out.push(json_str(st.language))
+    out.push(",\"currency\":")
+    out.push(json_str(st.currency))
+    out.push(",\"dateFormat\":")
+    out.push(json_str(st.date_format))
+    out.push(",\"lowStockNotifications\":")
+    out.push(if st.low_stock_notifications { "true" } else { "false" })
+    out.push(",\"cardFeePercent\":")
+    push_json_f64(mut out, st.card_fee_percent)
+    out.push(",\"scheduledBackup\":")
+    out.push(if st.scheduled_backup { "true" } else { "false" })
+    out.push(",\"scheduledBackupLastAt\":")
+    match st.scheduled_backup_last_at {
+        .Some(s) => out.push(json_str(s))
+        .None => out.push("null")
+    }
+    out.push(",\"backupDir\":")
+    out.push(json_str(st.backup_dir))
+    out.push(",\"networkAccess\":")
+    out.push(if st.network_access { "true" } else { "false" })
+    out.push(",\"autoStartOnLogin\":")
+    out.push(if st.auto_start_on_login { "true" } else { "false" })
+    out.push("}")
+    out
+}
+
+pub fn business_section_json(st: SettingsState) -> str {
+    let out = "{\"name\":"
+    out.push(json_str(st.business_name))
+    out.push(",\"address\":")
+    out.push(json_str(st.business_address))
+    out.push(",\"phone\":")
+    out.push(json_str(st.business_phone))
+    out.push(",\"email\":")
+    out.push(json_str(st.business_email))
+    out.push(",\"taxId\":")
+    out.push(json_str(st.business_tax_id))
+    out.push("}")
+    out
+}
+
+pub fn receipt_section_json(st: SettingsState) -> str {
+    let out = "{\"header\":"
+    out.push(json_str(st.receipt_header))
+    out.push(",\"footer\":")
+    out.push(json_str(st.receipt_footer))
+    out.push(",\"showLogo\":")
+    out.push(if st.receipt_show_logo { "true" } else { "false" })
+    out.push("}")
+    out
+}
+
+pub fn read_settings_json_value(mut db: bsqlite.Database) -> str needs { std.sys.Fs } fails { ApiError } {
+    let st = read_settings_state(mut db)?
+    "{\"general\":${general_section_json(st)},\"business\":${business_section_json(st)},\"receipt\":${receipt_section_json(st)}}"
+}
+
+pub fn seed_default_settings(mut db: bsqlite.Database) needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let now = to_iso_ms(now_ns())
+    let st = default_settings_state()
+    let vals: [str; 3] = [
+        general_section_json(st),
+        business_section_json(st),
+        receipt_section_json(st)
+    ]
+    let keys: [str; 3] = ["general", "business", "receipt"]
+    for i in 0..3 {
+        let params: [bsqlite.OwnedVal; 3] = [
+            bsqlite.OwnedVal.text(keys[i]),
+            bsqlite.OwnedVal.text(vals[i]),
+            bsqlite.OwnedVal.text(now)
+        ]
+        let _ = db.exec_params("INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)", params) catch {
+            e => fail err_500(bsqlite.error_text(e))
+        }
+    }
+}
+
+pub fn upsert_setting_section(mut db: bsqlite.Database, key: str, value: str) needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let now = to_iso_ms(now_ns())
+    let params: [bsqlite.OwnedVal; 3] = [
+        bsqlite.OwnedVal.text(key),
+        bsqlite.OwnedVal.text(value),
+        bsqlite.OwnedVal.text(now)
+    ]
+    let _ = db.exec_params("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at", params) catch {
+        e => fail err_500(bsqlite.error_text(e))
+    }
+}
+
+// ---------------- Database folder sidecar ----------------
+
+fn location_sidecar_path() -> str needs { std.sys.Env } {
+    let exe_dir = dir_of_exe()
+    if exe_dir.len() > 0 { join_path(exe_dir, "db-location.json") } else { "db-location.json".clone() }
+}
+
+pub fn get_custom_db_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.Env.var("INVENTORY_DATA_DIR") {
+        .Some(v) => {
+            if v.len() > 0 { return "" }
+        }
+        .None => {}
+    }
+    let sidecar = location_sidecar_path()
+    match read_location_file(sidecar) {
+        .Some(raw) => {
+            let parsed = std.json.Value.parse(raw) catch {
+                std.json.Bad { .. } => return ""
+            }
+            match field_of(parsed, "dir") {
+                .Some(v) => match v.as_str() {
+                    .Some(s) => s.trim().clone()
+                    .None => ""
+                }
+                .None => ""
+            }
+        }
+        .None => ""
+    }
+}
+
+pub fn get_db_info_json() -> str needs { std.sys.Env, std.sys.Fs } {
+    let custom = get_custom_db_dir()
+    let env_set = match std.sys.Env.var("INVENTORY_DATA_DIR") {
+        .Some(v) => v.len() > 0
+        .None => false
+    }
+    let resolved = if env_set {
+        resolve_db_path()
+    } else if custom.len() > 0 {
+        join_inventory_file(custom)
+    } else {
+        join_inventory_file(user_data_dir())
+    }
+    let out = "{\"custom\":"
+    out.push(json_str(custom))
+    out.push(",\"resolved\":")
+    out.push(json_str(resolved))
+    out.push("}")
+    out
+}
+
+pub fn set_db_dir(dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, Win } fails { ApiError } {
+    let trimmed = dir.trim().clone()
+    let sidecar = location_sidecar_path()
+    if trimmed.len() == 0 {
+        let _ = std.sys.Fs.remove(sidecar) catch {
+            err => ()
+        }
+        return get_db_info_json()
+    }
+    if !is_abs_path(trimmed) {
+        fail err_500("Database folder must be an absolute path")
+    }
+    let exists = std.sys.Fs.exists(trimmed) catch {
+        err => false
+    }
+    if exists && !win_is_dir(trimmed) {
+        fail err_500("Database path is not a folder")
+    }
+    if !win_is_dir(trimmed) {
+        std.sys.Fs.make_dir_all(trimmed) catch {
+            e => fail err_500("Could not create database folder: ${trimmed}")
+        }
+    }
+    let probe = join_path(trimmed, ".inventory-pro-write-${std.sys.Process.pid()}")
+    std.sys.Fs.write(probe, Vec.new<u8>()) catch {
+        e => fail err_500("Database folder is not writable: ${trimmed}")
+    }
+    let _ = std.sys.Fs.remove(probe) catch {
+        err => ()
+    }
+    let content = "{\"dir\":${json_str(trimmed)}}"
+    std.sys.Fs.write(sidecar, std.bytes.of_str(content)) catch {
+        e => fail err_500("Could not save database location")
+    }
+    get_db_info_json()
+}
+
+pub fn read_low_stock_notifications(mut db: bsqlite.Database) -> bool needs { std.sys.Fs } fails { ApiError } {
+    let rows = db.query("SELECT value FROM settings WHERE key = 'general'") catch {
+        e => fail err_500(bsqlite.error_text(e))
+    }
+    if rows.len() == 0 { return true }
+    let raw = rs_str(rows, 0, 0)
+    let obj = std.json.Value.parse(raw) catch {
+        std.json.Bad { .. } => return true
+    }
+    match json_field_bool(obj, "lowStockNotifications") {
+        .Some(v) => v
+        .None => true
+    }
+}

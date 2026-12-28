@@ -1,0 +1,83 @@
+namespace inventory_blood_backend
+
+test "round2 and number formatting" {
+    assert round2(1.005) == 1.01
+    assert round2(10.075) == 10.07
+    assert round2(-1.005) == -1.0
+    let out = ""
+    push_json_f64(mut out, 15.0)
+    assert out == "15"
+    let out2 = ""
+    push_json_f64(mut out2, 0.0)
+    assert out2 == "0"
+    let out3 = ""
+    push_json_f64(mut out3, 15.5)
+    assert out3 == "15.5"
+    let out4 = ""
+    push_json_f64(mut out4, 0.1 + 0.2)
+    assert out4 == "0.30000000000000004"
+}
+
+test "json string escaping" {
+    assert json_str("a\"b\\c\n") == "\"a\\\"b\\\\c\\n\""
+    assert json_str("Bella Hobi Evi") == "\"Bella Hobi Evi\""
+    assert json_str("Şeker İstanbul") == "\"Şeker İstanbul\""
+    assert json_str("tab\there") == "\"tab\\there\""
+    assert json_str("\u{0001}") == "\"\\u0001\""
+}
+
+test "normalize_tr matches JS" {
+    assert normalize_tr("İSTANBUL Işık Çay") == "istanbul isik cay"
+    assert normalize_tr("Ağaç Ölçü Şeker Ütü") == "agac olcu seker utu"
+}
+
+test "value parsing and fields" {
+    let v = std.json.Value.parse("{\"payload\":{\"a\":1,\"b\":\"x\",\"c\":null,\"d\":[1,2],\"n\":12.5}}")?
+    let p = field_of(v, "payload")
+    match p {
+        .Some(obj) => {
+            let a = req_field(obj, "a")?
+            assert v_number(a)? == 1.0
+            let b = req_field(obj, "b")?
+            assert v_str(b)? == "x"
+            let n = req_field(obj, "n")?
+            assert v_number(n)? == 12.5
+            let d = req_field(obj, "d")?
+            assert d.is_array()
+            assert d.len() == 2
+        }
+        .None => assert false
+    }
+}
+
+test "enum validation" {
+    let v = std.json.Value.Str { value: "cash" }
+    let got = v_enum(v, ["all", "cash", "card", "split"])?
+    assert got == "cash"
+    let v2 = std.json.Value.Str { value: "bogus" }
+    let err = v_enum(v2, ["all", "cash", "card", "split"]) catch {
+        ApiError { msg, .. } => msg
+    }
+    assert err == "Invalid enum value. Expected 'all' | 'cash' | 'card' | 'split', received 'bogus'"
+}
+
+test "iso datetime parsing" {
+    assert is_iso_datetime("2026-08-03T22:42:25.747Z")
+    assert is_iso_datetime("2026-08-03T22:42:25Z")
+    assert !is_iso_datetime("2026-13-03T22:42:25Z")
+    assert !is_iso_datetime("2026-08-03T22:42:25+03:00")
+    let ns = parse_iso_ns("2026-08-03T22:42:25.747Z") ?? 0
+    assert to_iso_ms(ns) == "2026-08-03T22:42:25.747Z"
+}
+
+test "local time helpers with +3 offset" {
+    let ns = parse_iso_ns("2026-12-26T14:07:29.137Z") ?? 0
+    let off: i64 = 3 * 3600
+    let local = std.time.at_offset(std.time.Timestamp { ns }, off)
+    assert receipt_no_for(local, 0) == "INV-20261226-170729"
+    assert receipt_no_for(local, 2) == "INV-20261226-170729-2"
+    let idx = local_month_index(ns, off)
+    assert month_label(idx) == "2026-12"
+    assert to_iso_ms(month_start_ns(idx, off)) == "2026-11-30T21:00:00.000Z"
+    assert to_iso_ms(local_today_start_ns(ns, off)) == "2026-12-25T21:00:00.000Z"
+}

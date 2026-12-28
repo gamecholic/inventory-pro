@@ -1,0 +1,140 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  Thin Blood wrappers over the native Win32 shim (win_native.c).
+//  Strings cross as UTF-8 slices; returned strings live in a
+//  static C buffer and are copied into Blood strings at once.
+// ============================================================
+
+extern service Win {
+    fn run_get(name: [u8]) -> Option<str> = "wn_run_get"
+    fn run_set(name: [u8], value: [u8]) -> i32 = "wn_run_set"
+    fn run_delete(name: [u8]) -> i32 = "wn_run_delete"
+    fn dialog(kind: u32, title: [u8], initial: [u8], filters: [u8]) -> Option<str> = "wn_dialog"
+    fn shell_open(path: [u8]) -> i32 = "wn_shell_open"
+    fn shell_runas(program: [u8], params: [u8], cwd: [u8], wait: u32) -> i32 = "wn_shell_runas"
+    fn spawn(program: [u8], params: [u8], cwd: [u8], e1n: [u8], e1v: [u8], e2n: [u8], e2v: [u8], e3n: [u8], e3v: [u8]) -> i32 = "wn_spawn"
+    fn kill(pid: u32) -> i32 = "wn_kill"
+    fn wait_pid(pid: u32, ms: u32) -> i32 = "wn_wait_pid"
+    fn message_box(title: [u8], text: [u8]) -> i32 = "wn_message_box"
+    fn lan_ip() -> Option<str> = "wn_lan_ip"
+    fn sync_overlay(path: [u8]) -> i32 = "wn_sync_overlay"
+    fn is_dir(path: [u8]) -> i32 = "wn_is_dir"
+    fn is_file(path: [u8]) -> i32 = "wn_is_file"
+    fn self_exe() -> Option<str> = "wn_self_exe"
+    fn sleep(ms: u32) = "wn_sleep"
+}
+
+pub fn win_run_get(name: str) -> Option<str> needs { Win } {
+    Win.run_get(std.bytes.of_str(name).view_of())
+}
+
+pub fn win_run_set(name: str, value: str) -> bool needs { Win } {
+    Win.run_set(std.bytes.of_str(name).view_of(), std.bytes.of_str(value).view_of()) != 0
+}
+
+pub fn win_run_delete(name: str) -> bool needs { Win } {
+    Win.run_delete(std.bytes.of_str(name).view_of()) != 0
+}
+
+/// kind: 0 open, 1 save, 2 folder. Returns the selected path or None.
+pub fn win_dialog(kind: u32, title: str, initial: str, filters: str) -> Option<str> needs { Win, std.sys.Env } {
+    match std.sys.Env.var("INVENTORY_TEST_DIALOG_RESPONSE") {
+        .Some(v) => {
+            let t = v.trim()
+            if t.len() == 0 { return .None }
+            return .Some(t.clone())
+        }
+        .None => {}
+    }
+    Win.dialog(
+        kind,
+        std.bytes.of_str(title).view_of(),
+        std.bytes.of_str(initial).view_of(),
+        std.bytes.of_str(filters).view_of(),
+    )
+}
+
+pub fn win_shell_open(path: str) -> bool needs { Win } {
+    Win.shell_open(std.bytes.of_str(path).view_of()) != 0
+}
+
+pub fn win_shell_runas(program: str, params: str, cwd: str, wait: bool) -> bool needs { Win } {
+    Win.shell_runas(
+        std.bytes.of_str(program).view_of(),
+        std.bytes.of_str(params).view_of(),
+        std.bytes.of_str(cwd).view_of(),
+        if wait { 1u32 } else { 0u32 },
+    ) != 0
+}
+
+pub fn win_spawn(program: str, params: str, cwd: str) -> bool needs { Win } {
+    Win.spawn(
+        std.bytes.of_str(program).view_of(),
+        std.bytes.of_str(params).view_of(),
+        std.bytes.of_str(cwd).view_of(),
+        std.bytes.of_str("").view_of(),
+        std.bytes.of_str("").view_of(),
+        std.bytes.of_str("").view_of(),
+        std.bytes.of_str("").view_of(),
+        std.bytes.of_str("").view_of(),
+        std.bytes.of_str("").view_of(),
+    ) != 0
+}
+
+pub fn win_spawn_env(program: str, params: str, cwd: str, e1n: str, e1v: str, e2n: str, e2v: str) -> bool needs { Win } {
+    win_spawn_env3(program, params, cwd, e1n, e1v, e2n, e2v, "", "")
+}
+
+pub fn win_spawn_env3(program: str, params: str, cwd: str, e1n: str, e1v: str, e2n: str, e2v: str, e3n: str, e3v: str) -> bool needs { Win } {
+    Win.spawn(
+        std.bytes.of_str(program).view_of(),
+        std.bytes.of_str(params).view_of(),
+        std.bytes.of_str(cwd).view_of(),
+        std.bytes.of_str(e1n).view_of(),
+        std.bytes.of_str(e1v).view_of(),
+        std.bytes.of_str(e2n).view_of(),
+        std.bytes.of_str(e2v).view_of(),
+        std.bytes.of_str(e3n).view_of(),
+        std.bytes.of_str(e3v).view_of(),
+    ) != 0
+}
+
+pub fn win_kill(pid: u32) -> bool needs { Win } {
+    Win.kill(pid) != 0
+}
+
+pub fn win_wait_pid(pid: u32, ms: u32) -> bool needs { Win } {
+    Win.wait_pid(pid, ms) != 0
+}
+
+pub fn win_message_box(title: str, text: str) needs { Win } {
+    let _ = Win.message_box(std.bytes.of_str(title).view_of(), std.bytes.of_str(text).view_of())
+}
+
+pub fn win_lan_ip() -> Option<str> needs { Win } {
+    Win.lan_ip()
+}
+
+pub fn win_sync_overlay(path: str) -> i32 needs { Win } {
+    Win.sync_overlay(std.bytes.of_str(path).view_of())
+}
+
+pub fn win_is_dir(path: str) -> bool needs { Win } {
+    Win.is_dir(std.bytes.of_str(path).view_of()) != 0
+}
+
+pub fn win_is_file(path: str) -> bool needs { Win } {
+    Win.is_file(std.bytes.of_str(path).view_of()) != 0
+}
+
+pub fn win_self_exe() -> str needs { Win } {
+    match Win.self_exe() {
+        .Some(s) => s
+        .None => ""
+    }
+}
+
+pub fn win_sleep(ms: u32) needs { Win } {
+    Win.sleep(ms)
+}

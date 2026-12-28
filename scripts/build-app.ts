@@ -44,6 +44,19 @@ const llvmBin = join(process.env.ProgramFiles ?? 'C:\\Program Files', 'LLVM', 'b
 if (existsSync(join(llvmBin, 'clang.exe'))) {
   buildEnv.PATH = `${llvmBin};${buildEnv.PATH ?? ''}`
 }
+// Blood does not look up git on PATH for `pkg fetch`; it expects BLOOD_GIT to
+// point at an absolute executable path. Resolve it from PATH or the standard
+// Git for Windows locations (GitHub's windows runner has git on PATH).
+if (!buildEnv.BLOOD_GIT) {
+  const git =
+    Bun.which('git') ??
+    [
+      join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Git', 'cmd', 'git.exe'),
+      join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Git', 'bin', 'git.exe'),
+      join(process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'Git', 'cmd', 'git.exe')
+    ].find((p) => existsSync(p))
+  if (git) buildEnv.BLOOD_GIT = git
+}
 // Verify/fetch the locked official Blood packages (bsqlite, http, ...) into
 // the workspace store. On a fresh machine/CI runner `blood build` refuses to
 // verify package.lock until this has run once.

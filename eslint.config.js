@@ -51,7 +51,6 @@ export default tseslint.config(
                 'node:fs/*',
                 'fs/*',
                 'better-sqlite3',
-                'bun:sqlite',
                 'node:sqlite'
               ],
               message: 'Renderer never touches fs or the database directly. Use window.api.* via the HTTP transport.'

@@ -6,10 +6,23 @@
  *     web/                (renderer build)
  *     enable-lan.ps1 etc. (optional helpers, also launchable from the exe)
  */
-import { $ } from 'bun'
+import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { Data, NtExecutable, NtExecutableResource, Resource } from 'resedit'
+
+/** Resolve an executable on PATH (adds PATHEXT extensions on Windows). */
+function which(name: string): string | undefined {
+  const dirs = (process.env.PATH ?? '').split(delimiter).filter(Boolean)
+  const exts = process.platform === 'win32' ? ['', ...(process.env.PATHEXT ?? '.EXE').split(';')] : ['']
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = join(dir, name + ext)
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  return undefined
+}
 
 const root = process.cwd()
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf-8')) as { version: string }
@@ -24,7 +37,11 @@ rmSync(outDir, { recursive: true, force: true })
 mkdirSync(outDir, { recursive: true })
 
 // 1. Renderer (served from <app>/web).
-await $`npx vite build --config vite.web.config.ts`
+const vite = spawnSync(process.execPath, [join(root, 'node_modules/vite/bin/vite.js'), 'build', '--config', 'vite.web.config.ts'], {
+  cwd: root,
+  stdio: 'inherit'
+})
+if (vite.status !== 0) throw new Error(`renderer build failed with exit code ${vite.status}`)
 
 // 2. Native Blood backend. Locate the toolchain without requiring the caller to
 //    modify PATH: BLOOD_BIN, then the per-user Blood install, then PATH. clang
@@ -33,7 +50,7 @@ const bloodCandidates = [
   process.env.BLOOD_BIN ?? '',
   join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Blood', 'bin', 'blood.exe')
 ].filter((p) => p.length > 0)
-const blood = bloodCandidates.find((p) => existsSync(p)) ?? Bun.which('blood')
+const blood = bloodCandidates.find((p) => existsSync(p)) ?? which('blood')
 if (!blood) {
   throw new Error(
     'Blood toolchain not found. Install Blood 0.0.23 (https://blood-lang.org) or set BLOOD_BIN to blood.exe.'
@@ -49,7 +66,7 @@ if (existsSync(join(llvmBin, 'clang.exe'))) {
 // Git for Windows locations (GitHub's windows runner has git on PATH).
 if (!buildEnv.BLOOD_GIT) {
   const git =
-    Bun.which('git') ??
+    which('git') ??
     [
       join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Git', 'cmd', 'git.exe'),
       join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Git', 'bin', 'git.exe'),
@@ -60,22 +77,18 @@ if (!buildEnv.BLOOD_GIT) {
 // Verify/fetch the locked official Blood packages (bsqlite, http, ...) into
 // the workspace store. On a fresh machine/CI runner `blood build` refuses to
 // verify package.lock until this has run once.
-const fetch = Bun.spawn([blood, 'pkg', 'fetch'], {
+const fetch = spawnSync(blood, ['pkg', 'fetch'], {
   cwd: bloodDir,
   env: buildEnv,
-  stdout: 'inherit',
-  stderr: 'inherit'
+  stdio: 'inherit'
 })
-const fetchCode = await fetch.exited
-if (fetchCode !== 0) throw new Error(`blood pkg fetch failed with exit code ${fetchCode}`)
-const build = Bun.spawn([blood, 'build', '--release', '-o', exePath], {
+if (fetch.status !== 0) throw new Error(`blood pkg fetch failed with exit code ${fetch.status}`)
+const build = spawnSync(blood, ['build', '--release', '-o', exePath], {
   cwd: bloodDir,
   env: buildEnv,
-  stdout: 'inherit',
-  stderr: 'inherit'
+  stdio: 'inherit'
 })
-const buildCode = await build.exited
-if (buildCode !== 0) throw new Error(`blood build failed with exit code ${buildCode}`)
+if (build.status !== 0) throw new Error(`blood build failed with exit code ${build.status}`)
 if (!existsSync(exePath)) throw new Error(`Blood build did not produce ${exePath}`)
 
 // Blood links a console-subsystem exe without Windows resources. Embed our
@@ -137,9 +150,9 @@ function findVcRuntime140(): string {
   const vswhere = join(pf86, 'Microsoft Visual Studio', 'Installer', 'vswhere.exe')
   if (existsSync(vswhere)) {
     try {
-      const result = Bun.spawnSync(
+      const result = spawnSync(
+        vswhere,
         [
-          vswhere,
           '-latest',
           '-products',
           '*',
@@ -148,9 +161,9 @@ function findVcRuntime140(): string {
           '-property',
           'installationPath'
         ],
-        { stdout: 'pipe', stderr: 'ignore' }
+        { stdio: ['ignore', 'pipe', 'ignore'] }
       )
-      const installPath = new TextDecoder().decode(result.stdout).trim()
+      const installPath = (result.stdout ? String(result.stdout) : '').trim()
       const redistRoot = join(installPath, 'VC', 'Redist', 'MSVC')
       if (installPath && existsSync(redistRoot)) {
         const versions = readdirSync(redistRoot).sort().reverse()

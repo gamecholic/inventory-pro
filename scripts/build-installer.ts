@@ -2,7 +2,7 @@
  * Wraps dist/app into the per-user installer.
  * Requires Inno Setup 6: winget install JRSoftware.InnoSetup
  */
-import { $ } from 'bun'
+import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -30,7 +30,19 @@ const iconPath = join(root, 'packaging/icon.ico')
 console.log(`packaging Inventory Pro ${pkg.version}`)
 
 const iconArg = existsSync(iconPath) ? [`/DIconFile=${iconPath}`] : []
-await $`${iscc} /Q /DAppVersion=${pkg.version} /DSourceDir=${sourceDir} /DOutputDir=${outputDir} ${iconArg} packaging/inventory-pro.iss`
+const compiled = spawnSync(
+  iscc,
+  [
+    '/Q',
+    `/DAppVersion=${pkg.version}`,
+    `/DSourceDir=${sourceDir}`,
+    `/DOutputDir=${outputDir}`,
+    ...iconArg,
+    'packaging/inventory-pro.iss'
+  ],
+  { cwd: root, stdio: 'inherit' }
+)
+if (compiled.status !== 0) throw new Error(`Inno Setup failed with exit code ${compiled.status}`)
 
 const installer = join(outputDir, `Inventory-Pro-Setup-${pkg.version}.exe`)
 console.log(`installer: ${installer} (${(statSync(installer).size / 1024 / 1024).toFixed(1)} MB)`)

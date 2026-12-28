@@ -148,8 +148,8 @@ fn classify_sync(file_index: i32, reference_index: i32) -> str {
     if file_index == reference_index { "synced" } else { "pending" }
 }
 
-/// Deletes same-day earlier scheduled files, legacy date-only files and Bun
-/// auto files in `dir`, keeping `keep_path`. Best effort.
+/// Deletes same-day earlier scheduled files, legacy date-only files and legacy
+/// auto-backup files in `dir`, keeping `keep_path`. Best effort.
 pub fn prune_same_day_scheduled_files(ts_ns: i64, offset_s: i64, dir: str, keep_path: str) needs { std.sys.Fs } {
     let prefix = scheduled_day_prefix(ts_ns, offset_s)
     let keep = base_name(keep_path)

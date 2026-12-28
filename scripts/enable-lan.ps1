@@ -11,8 +11,6 @@
   and adds an inbound Allow rule for TCP 5178 on all profiles.
 
   Usage:
-    Right-click scripts\enable-lan.bat > Run as Administrator
-      -or-
     powershell -ExecutionPolicy Bypass -File scripts\enable-lan.ps1
 
 .PARAMETER Port

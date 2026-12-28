@@ -6,7 +6,7 @@ import { createApi, type Invoke } from '@shared/api-surface'
  * working unchanged. Loaded before React mounts.
  *
  * File channels need nothing special here: the Blood backend raises the native
- * Windows dialog itself (`blood-backend/win_native.c`) and returns an absolute
+ * Windows dialog itself (`src/backend/win_native.c`) and returns an absolute
  * path.
  */
 

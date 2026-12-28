@@ -4,7 +4,7 @@
  *   dist/app/
  *     Inventory Pro.exe   (Blood release build, GUI subsystem)
  *     web/                (renderer build)
- *     enable-lan.ps1 etc. (optional helpers, also launchable from the exe)
+ *     enable-lan.ps1      (optional LAN firewall helper fallback)
  */
 import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -30,7 +30,7 @@ const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf-8')) as { v
 const outDir = join(root, 'dist/app')
 const exePath = join(outDir, 'Inventory Pro.exe')
 const iconPath = join(root, 'packaging/icon.ico')
-const bloodDir = join(root, 'blood-backend')
+const bloodDir = join(root, 'src/backend')
 
 console.log(`building Inventory Pro ${pkg.version}`)
 rmSync(outDir, { recursive: true, force: true })
@@ -130,12 +130,9 @@ setWindowsGuiSubsystem(exePath)
 // 3. Assets the server reads at runtime.
 cpSync(join(root, 'out/web'), join(outDir, 'web'), { recursive: true })
 
-// LAN-sharing firewall helper (also used by the self-elevating exe fallback)
-// and the optional server-control wrappers. Optional in dev.
-for (const f of ['enable-lan.ps1', 'enable-lan.bat', 'server-control.bat', 'server-restart.bat']) {
-  const src = join(root, 'scripts', f)
-  if (existsSync(src)) cpSync(src, join(outDir, f))
-}
+// LAN-sharing firewall helper used by the self-elevating exe fallback.
+const enableLan = join(root, 'scripts', 'enable-lan.ps1')
+if (existsSync(enableLan)) cpSync(enableLan, join(outDir, 'enable-lan.ps1'))
 if (existsSync(iconPath)) cpSync(iconPath, join(outDir, 'icon.ico'))
 
 // 4. App-local VC runtime. The Blood exe imports VCRUNTIME140.dll, which is

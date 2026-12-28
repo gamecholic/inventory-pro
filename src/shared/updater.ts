@@ -14,14 +14,14 @@ export const updaterCheck = z.object({
 export type UpdaterCheck = z.infer<typeof updaterCheck>
 
 export const updaterProgress = z.object({
-  /** 0–100 download percent reported by blood-backend/updater.blood. */
+  /** 0–100 download percent reported by src/backend/updater.blood. */
   percent: z.number().min(0).max(100)
 })
 export type UpdaterProgress = z.infer<typeof updaterProgress>
 
 /**
  * Find one file's SHA-256 in a `sha256sum` listing — the format the release
- * workflow publishes as `checksums.txt` and `blood-backend/updater.blood`
+ * workflow publishes as `checksums.txt` and `src/backend/updater.blood`
  * verifies before executing an installer. Accepts GNU `<hash>  <name>`, the `*binary` marker,
  * paths in the name column, and CRLF line endings.
  */

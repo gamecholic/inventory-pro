@@ -55,9 +55,6 @@ Source: "{#SourceDir}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\icon.ico"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\enable-lan.ps1"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "{#SourceDir}\enable-lan.bat"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "{#SourceDir}\server-control.bat"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "{#SourceDir}\server-restart.bat"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\web\*"; DestDir: "{app}\web"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
@@ -68,7 +65,7 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Registry]
 ; Autostart lives in HKCU so it needs no elevation. The value name must stay
-; identical to autostart_sync in blood-backend/boot.blood: the app owns this
+; identical to autostart_sync in src/backend/boot.blood: the app owns this
 ; entry and the Settings > General switch deletes it by that exact name.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Inventory Pro"; ValueData: """{app}\{#AppExe}"""; Flags: uninsdeletevalue; Tasks: startup
 ; Installers up to 1.3.13 wrote "InventoryPro". Delete that alias on every
@@ -79,9 +76,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 ; Interactive install: launch from the finished page.
 Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
-; Silent update (blood-backend/updater.blood sets INVENTORY_RELAUNCH): a silent install
-; skips the finished page, so the app must start from here instead — this is
-; what replaced the old launch-update.bat wrapper.
+; Silent update (src/backend/updater.blood sets INVENTORY_RELAUNCH): a silent install
+; skips the finished page, so the app must start from here instead.
 Filename: "{app}\{#AppExe}"; Flags: nowait; Check: IsUpdateRelaunch
 
 [UninstallRun]
@@ -102,7 +98,7 @@ begin
 end;
 
 { Keep the previous exe beside the new one so a bad build can be rolled back
-  by hand (rename the .old back). blood-backend/boot.blood deletes it once the
+  by hand (rename the .old back). src/backend/boot.blood deletes it once the
   new version starts. Renaming a running exe is allowed on Windows; overwriting
   it is not, so this runs after the installer has closed the app (with
   /FORCECLOSEAPPLICATIONS) and retries for antivirus scanners that hold the

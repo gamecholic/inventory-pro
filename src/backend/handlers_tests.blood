@@ -1,0 +1,113 @@
+namespace inventory_blood_backend
+
+// Integration tests against a temp copy of databasetest/inventory.db.
+
+fn test_db_path() -> str needs { std.sys.Env } {
+    std.sys.Env.var("INVENTORY_TEST_DB") ?? "..\\..\\databasetest\\inventory.db"
+}
+
+test "read-only handlers query the SQLite database" {
+    provide { std.sys.Host, Win, http.SseHub.None, Runtime.Memory, Updater.Memory, http.Client.Stub(http.ClientStubConfig {}) } {
+        let tmp = std.r#test.TempDir.with_prefix("inventory-handlers-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let copy = std.r#test.TempDir.join(tmp, "inventory.db")?
+        let _ = std.sys.Fs.copy_file(test_db_path(), copy)?
+        let db = open_database(copy)?
+        defer bsqlite.Database.close(move db)
+
+        let ping = dispatch(mut db, "app:ping", .None)?
+        assert ping == "\"pong\""
+
+        let settings = dispatch(mut db, "settings:get", .None)?
+        assert settings.starts_with("{\"general\":{")
+        assert settings.contains("\"cardFeePercent\":")
+
+        let page_payload = std.json.Value.parse("{\"page\":2,\"pageSize\":10}")?
+        let products = dispatch(mut db, "products:list", .Some(page_payload))?
+        assert products.starts_with("{\"items\":[")
+        assert products.contains("\"page\":2")
+        assert products.contains("\"total\":479")
+        assert products.contains("\"totalPages\":48")
+
+        let sale_payload = std.json.Value.parse("{\"id\":1}")?
+        let sale = dispatch(mut db, "sales:get", .Some(sale_payload))?
+        assert sale.starts_with("{\"id\":1,\"receiptNo\":\"INV-20260404-014225\"")
+
+        let range_payload = std.json.Value.parse(
+            "{\"from\":\"2020-01-01T00:00:00.000Z\",\"to\":\"2030-01-01T00:00:00.000Z\"}"
+        )?
+        let financial = dispatch(mut db, "analytics:financial", .Some(range_payload))?
+        assert financial.starts_with("{\"revenue\":")
+
+        let affinity_payload = std.json.Value.parse(
+            "{\"from\":\"2020-01-01T00:00:00.000Z\",\"to\":\"2030-01-01T00:00:00.000Z\",\"limit\":10}"
+        )?
+        let affinity = dispatch(mut db, "analytics:affinity", .Some(affinity_payload))?
+        assert affinity.starts_with("[{\"aProductId\":")
+        assert affinity.contains("\"together\":")
+        assert affinity.contains("\"support\":")
+        let affinity_empty = std.json.Value.parse(
+            "{\"from\":\"1990-01-01T00:00:00.000Z\",\"to\":\"1990-01-02T00:00:00.000Z\"}"
+        )?
+        let empty = dispatch(mut db, "analytics:affinity", .Some(affinity_empty))?
+        assert empty == "[]"
+
+        let bad_payload = std.json.Value.parse("{\"page\":0}")?
+        let bad: (u16, str) = try {
+            let _ = dispatch(mut db, "products:list", .Some(bad_payload))?
+            (200u16, "OK")
+        } catch {
+            ApiError { status, msg } => (status, msg)
+        }
+        assert bad.0 == 400u16
+        assert bad.1 == "Number must be greater than or equal to 1"
+
+        let missing: (u16, str) = try {
+            let _ = dispatch(mut db, "products:search", .None)?
+            (200u16, "OK")
+        } catch {
+            ApiError { status, msg } => (status, msg)
+        }
+        assert missing.0 == 400u16
+        assert missing.1 == "Required"
+
+        let unknown: (u16, str) = try {
+            let _ = dispatch(mut db, "nope", .None)?
+            (200u16, "OK")
+        } catch {
+            ApiError { status, msg } => (status, msg)
+        }
+        assert unknown.0 == 404u16
+        assert unknown.1 == "Unknown channel: nope"
+    }
+}
+
+test "sales:complete updates stock and records sale" {
+    provide { std.sys.Host, Win, http.SseHub.None, Runtime.Memory, Updater.Memory, http.Client.Stub(http.ClientStubConfig {}) } {
+        let tmp = std.r#test.TempDir.with_prefix("inventory-sale-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let copy = std.r#test.TempDir.join(tmp, "inventory.db")?
+        let _ = std.sys.Fs.copy_file(test_db_path(), copy)?
+        let db = open_database(copy)?
+        defer bsqlite.Database.close(move db)
+
+        let before: [bsqlite.OwnedVal; 1] = [bsqlite.OwnedVal.Int(4)]
+        let rows_before = db.query_params("SELECT stock_qty FROM products WHERE id = ?", before)?
+        assert rs_f64(rows_before, 0, 0, 0.0) == 995.0
+
+        let payload = std.json.Value.parse(
+            "{\"lines\":[{\"productId\":4,\"qty\":2}],\"discount\":{\"type\":\"percent\",\"value\":10},\"paymentMethod\":\"cash\",\"cashAmount\":500,\"saleDate\":\"2026-12-01T10:20:30.000Z\"}"
+        )?
+        let result = dispatch(mut db, "sales:complete", .Some(payload))?
+        assert result.starts_with("{\"receiptNo\":\"INV-20261201-")
+        assert result.contains("\"subtotal\":30")
+        assert result.contains("\"discount\":3")
+        assert result.contains("\"total\":27")
+        assert result.contains("\"changeAmount\":473")
+
+        let rows_after = db.query_params("SELECT stock_qty FROM products WHERE id = ?", before)?
+        assert rs_f64(rows_after, 0, 0, 0.0) == 993.0
+        let count_rows = db.query("SELECT COUNT(*) FROM sales WHERE receipt_no LIKE 'INV-20261201-%'")?
+        assert rs_i64(count_rows, 0, 0, 0) >= 1
+    }
+}

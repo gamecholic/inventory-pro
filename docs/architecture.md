@@ -5,8 +5,8 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
 ## 1. Stack
 
 - [DECIDED] Shell: standalone Blood 0.0.23 native Windows server in
-  `blood-backend/`. `scripts/build-app.ts` builds the renderer, compiles
-  `blood-backend/main.blood` with `blood build --release` into the windowless
+  `src/backend/`. `scripts/build-app.ts` builds the renderer, compiles
+  `src/backend/main.blood` with `blood build --release` into the windowless
   `Inventory Pro.exe` (PE subsystem switched to GUI in the build script; ~8 MB,
   no Node/Bun/Electron runtime on the shop PC), copies `out/web` beside it and
   runs the Inno Setup packager (`scripts/build-installer.ts`,
@@ -18,7 +18,7 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
   The native shim in `win_native.c` + `win.blood` supplies Win32 dialogs,
   shell open, spawn, autostart, firewall, LAN IP and process helpers. Linux
   is not currently shipped.
-- [DECIDED] Updates: installer-based (`blood-backend/updater.blood`).
+- [DECIDED] Updates: installer-based (`src/backend/updater.blood`).
   The app polls the latest GitHub Release
   on launch, downloads the `Setup*.exe` asset and verifies its SHA-256 from the
   release's `checksums.txt` before executing it (a release without a checksum
@@ -38,7 +38,7 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
   installed by `renderer/lib/http-api.ts`, which POSTs `/api/<channel>`. i18n
   en/tr; theme by next-themes (class on `<html>`, choice in Settings > General).
 - [DECIDED] DB: SQLite file per shop, owned by the Blood backend. It uses
-  `bsqlite` (`blood-backend/db.blood`), applies the schema with
+  `bsqlite` (`src/backend/db.blood`), applies the schema with
   `CREATE TABLE/INDEX IF NOT EXISTS` when a database is opened and sets WAL,
   `synchronous=NORMAL`, 8000 KiB page cache, `busy_timeout=5000` and
   `foreign_keys=ON` (`temp_store=MEMORY` is refused by bsqlite; mmap/journal
@@ -63,24 +63,24 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
   payloads answer 400 with the first issue; unknown channels 404; other
   failures 500 with the message.
 - [DECIDED] Backup: JSON dump plus native XLSX writer/reader in the Blood
-  backend (`blood-backend/backup.blood`, `excel.blood`, `zip.blood` — stored
+  backend (`src/backend/backup.blood`, `excel.blood`, `zip.blood` — stored
   ZIP + CRC32 + inline-string cells, nine sheets: Settings, Categories,
   Suppliers, Products, Sales, SaleItems, ExpenseCategories, Expenses,
   StockAdjustments), features §9.4; hourly scheduled Excel via the server
-  ticker (`blood-backend/app_server.blood` `AppTicker` + `backup_status.blood`,
+  ticker (`src/backend/app_server.blood` `AppTicker` + `backup_status.blood`,
   features §1.8); sidebar quick backup (§1.9); Windows-shell sync badge reader
   (`backup_status.blood`). Import replaces data after confirm + reload. The
-  old-app Excel import (`blood-backend/legacy.blood`) maps legacy
+  old-app Excel import (`src/backend/legacy.blood`) maps legacy
   sheets/columns onto the same backup contract, then reuses `replaceAll()`.
 - [DECIDED] Print: one HTML receipt template shared by POS (§3.11) and Sales
   History (§6.4) → `window.print()` in the browser tab; print CSS lives in
   `index.css`. No thermal printing.
 - [DECIDED] Tests: `vitest` for `src/shared`, renderer libs and repo-contract
   checks (`npm test`); `blood test` for the Blood backend
-  (`blood-backend/*_tests.blood`: handlers, static path rules,
+  (`src/backend/*_tests.blood`: handlers, static path rules,
   math/validators, updater checksum parsing, JSON/Excel backup round-trips,
   legacy workbook mapping; uses `INVENTORY_TEST_DB` or
-  `blood-backend/../databasetest/inventory.db`); Playwright for E2E
+  `databasetest/inventory.db`); Playwright for E2E
   (`npm run test:e2e`) against the real Blood exe. `npm run test:e2e` runs
   `app:build` first; `e2e/fixtures.ts` spawns `dist/app/Inventory Pro.exe` with
   a temp `INVENTORY_DATA_DIR` per spec file on a random port
@@ -99,14 +99,14 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
 ## 2. Layout
 
 ```
-blood-backend/{main,boot,runtime,app_server,web,win_native.c,win.blood,
+src/backend/{main,boot,runtime,app_server,web,win_native.c,win.blood,
          handlers*,handlers_catalog,handlers_expenses,handlers_analytics_*,
          handlers_lifecycle,settings,db,util,backup,backup_status,zip,excel,
          legacy,updater}.blood|.c               Blood native backend: HTTP/SSE
                                                   Exchange, Win32 shim, all
                                                   /api channels, backup/Excel,
                                                   updater, boot/lifecycle
-blood-backend/*_tests.blood                       blood test suites
+src/backend/*_tests.blood                       blood test suites
 tests/*.test.ts                                   repo-contract checks (vitest)
 src/renderer/{main.tsx,App.tsx}                    React mount, shell, providers
 src/renderer/lib/{http-api,restart,pwa,utils}.ts   window.api over fetch, restart watch, SW
@@ -115,8 +115,7 @@ src/renderer/public/{manifest.webmanifest,icons/}  PWA manifest + install icons
 src/renderer/pwa/sw.js                            service-worker template -> web/sw.js
 src/shared/{api,api-surface,settings,products,sale,sales,stock,normalizeTR,
         money,dates,units,analytics,expenses,backup,updater}.ts (+ *.test.ts)
-scripts/{build-app,build-installer,mock-updater-server.mjs,enable-lan.*,
-         server-control.bat,server-restart.bat}
+scripts/{build-app,build-installer,mock-updater-server.mjs,enable-lan.ps1}
 packaging/{inventory-pro.iss,icon.ico}
 ```
 
@@ -138,7 +137,7 @@ pointer is read on each database-dir call and applied at boot.
 ## 3. Separation (enforced)
 
 - Single native build: `scripts/build-app.ts` builds `out/web`, compiles
-  `blood-backend/main.blood` with Blood release mode into
+  `src/backend/main.blood` with Blood release mode into
   `dist/app/Inventory Pro.exe`, switches the PE subsystem to Windows GUI, and
   copies `out/web/`, `icon.ico`, the app-local `vcruntime140.dll` (from the
   VS Build Tools redist, or `VCRUNTIME140_DLL`) and the helper scripts beside
@@ -150,14 +149,14 @@ pointer is read on each database-dir call and applied at boot.
   `lib/restart.ts`, the LAN-info fetch and the `App.tsx` SSE watch).
 - Contracts first: channel names + Zod input schemas in `shared/api.ts`, typed
   surface in `shared/api-surface.ts`, then the Blood handler in
-  `blood-backend/handlers*.blood` with matching validation and tests, then the
+  `src/backend/handlers*.blood` with matching validation and tests, then the
   renderer hook. No `any` across the boundary.
 - HTTP: `POST /api/<channel>` with `{ payload }`; `GET /api/health` (pid,
   version — used by single-instance detection and the restart watch);
   `GET /api/network-info` (LAN IP, port, bind state, URL); `GET
   /api/backup-events` (SSE for scheduled-backup failures, 15 s heartbeat).
   The Blood implementation uses the `http` package Exchange/SSE hub
-  (`blood-backend/app_server.blood`): all 75 `shared/api.ts` channels plus the
+  (`src/backend/app_server.blood`): all 75 `shared/api.ts` channels plus the
   internal `app:stop`, Zod-compatible 400 validation messages, unknown channel
   404, non-POST 405 `Use POST`, 500 plain-text runtime errors.
 - Static serving: `out/web` in dev (`INVENTORY_WEB_ROOT`/`WEB_ROOT`), `web/`
@@ -205,12 +204,12 @@ the address. It is documented to the user and must stay opt-in.
   instance answers — then the tab reloads itself (`src/renderer/lib/restart.ts`,
   `src/renderer/components/restart-overlay.tsx`). The same watch is used for
   settings restarts (Network access / database folder): `app:restart` starts its
-  own successor in-process (no helper `.bat`, no second `--restart` instance,
+  own successor in-process (no helper script, no second `--restart` instance,
   no console window from the installed GUI exe) and then shuts down gracefully
   after the HTTP answer. The relaunch comes back on the same port and opens no
   second tab: the successor gets `INVENTORY_RELAUNCH=1` + `INVENTORY_RELAUNCH_PORT`
-  (from `blood-backend/handlers_lifecycle.blood` for a restart, from the
-  installer's `[Run]` entry for an install — `blood-backend/updater.blood`
+  (from `src/backend/handlers_lifecycle.blood` for a restart, from the
+  installer's `[Run]` entry for an install — `src/backend/updater.blood`
   passes them to Setup.exe), plus `INVENTORY_RELAUNCH_PID` on the Blood restart
   path so it waits for the old process to exit before reading the settings DB,
   and `main.blood` / `boot.blood` honour them. Boot retries the settings
@@ -248,12 +247,11 @@ the address. It is documented to the user and must stay opt-in.
 - `Start with Windows` (features §9.1) replaces the old Electron
   `startMaximized` flag: per-user `HKCU\...\Run` value pointing at the installed
   exe, reconciled at every launch by `autostart_sync` in
-  `blood-backend/boot.blood`.
+  `src/backend/boot.blood`.
 - About tab (features §9.5) with version + manual update check; the
   `Restart server` card lives in Settings > General (features §1.10/§9.1). The CLI modes
-  `Inventory Pro.exe --restart | --stop` and the bundled
-  `server-control.bat` / `server-restart.bat` provide the same control outside
-  the app.
+  `Inventory Pro.exe --restart | --stop` provide the same control outside the
+  app.
 - Native file/folder dialogs come from the Win32 shim (`win_native.c` +
   `win.blood`, using `GetOpenFileNameW`/`GetSaveFileNameW` and
   `SHBrowseForFolderW`) because a browser cannot return an absolute path.
@@ -272,7 +270,7 @@ the address. It is documented to the user and must stay opt-in.
 
 ## 7. Runtime and operations
 
-Start-up order in `blood-backend/main.blood`:
+Start-up order in `src/backend/main.blood`:
 
 1. Handle `--add-firewall-rule --port N` (netsh rule for TCP N, then exit).
 2. Handle `--restart` / `--stop` (stop the running instance, then exit or

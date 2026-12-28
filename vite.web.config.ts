@@ -25,7 +25,7 @@ function pwaServiceWorker(): Plugin {
   }
 }
 
-/** Emit .br/.gz twins of every compressible asset so blood-backend/web.blood
+/** Emit .br/.gz twins of every compressible asset so src/backend/web.blood
  *  can content-negotiate without re-compressing per request (low-end CPU win). */
 function compressAssets(): Plugin {
   let outDir = ''
@@ -60,7 +60,7 @@ function compressAssets(): Plugin {
 }
 
 // Static web build: the renderer is a plain static site served by the Blood
-// backend (blood-backend/web.blood). Same root/aliases as dev:renderer, with
+// backend (src/backend/web.blood). Same root/aliases as dev:renderer, with
 // outDir and base set for the packaged app.
 export default defineConfig({
   root: 'src/renderer',

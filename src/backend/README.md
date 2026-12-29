@@ -138,9 +138,9 @@ Cancel).
 ## Verification status
 
 - `blood check`: ok
-- `blood test`: 17/17 tests pass (handlers, static, math/validators, updater
-  checksum parsing, JSON backup round-trip, Excel backup round-trip, legacy
-  Excel mapping, committed OpenAPI freshness)
+- `blood test`: 18/18 tests pass (handlers, static, math/validators, updater
+  checksum parsing, ZIP compression/round-trip, JSON backup round-trip, Excel
+  backup round-trip, legacy Excel mapping, committed OpenAPI freshness)
 - Live smoke verified: `/api/health`, all channel groups, static assets with
   br/gzip + cache headers, SPA fallback, 404/405 errors, `backup:quick` XLSX,
   JSON/Excel export+import round-trip, `db:reset`, `app:restart` + `--stop`

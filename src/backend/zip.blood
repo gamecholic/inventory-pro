@@ -1,7 +1,7 @@
 namespace inventory_blood_backend
 
 // ============================================================
-//  Minimal ZIP writer/reader (stored entries + deflate read)
+//  Minimal ZIP writer/reader (deflate write, stored/deflate read)
 //  and a small XLSX workbook parser (inlineStr/sharedStrings).
 // ============================================================
 
@@ -103,11 +103,13 @@ fn crc32(data: [u8]) -> u32 {
     c ^ 0xFFFFFFFFu32
 }
 
-// ---------------- ZIP write (stored) ----------------
+// ---------------- ZIP write (deflate when it shrinks) ----------------
 
 struct CentralRec {
     name: str
     crc: u32
+    method: u16
+    compressed_size: u64
     size: u64
     offset: u64
 }
@@ -120,23 +122,45 @@ pub fn zip_build(entries: Vec<ZipEntry>) -> Vec<u8> {
         let data_view = e.data.view_of()
         let crc = crc32(data_view)
         let size = e.data.len()
+        let deflated = if size >= 64u64 {
+            std.compress.deflate.deflate_level(data_view, 6u8)
+        } else {
+            []
+        }
+        let use_deflate = deflated.len() > 0u64 && deflated.len() < size
+        let method: u16 = if use_deflate { 8u16 } else { 0u16 }
+        let comp_size = if use_deflate { deflated.len() } else { size }
         let offset = out.len()
         w_u32(mut out, 0x04034b50u64)
         w_u16(mut out, 20u64)
         w_u16(mut out, 0u64)
-        w_u16(mut out, 0u64)
+        w_u16(mut out, method.to_u64())
         w_u16(mut out, 0u64)
         w_u16(mut out, 0u64)
         w_u32(mut out, crc.to_u64())
-        w_u32(mut out, size)
+        w_u32(mut out, comp_size)
         w_u32(mut out, size)
         w_u16(mut out, e.name.len())
         w_u16(mut out, 0u64)
         push_str_bytes(mut out, e.name)
-        for j in 0..size {
-            out.push(e.data[j])
+        if use_deflate {
+            let dv = deflated.view_of()
+            for j in 0..comp_size {
+                out.push(dv[j])
+            }
+        } else {
+            for j in 0..size {
+                out.push(e.data[j])
+            }
         }
-        recs.push(CentralRec { name: e.name.clone(), crc: crc, size: size, offset: offset })
+        recs.push(CentralRec {
+            name: e.name.clone(),
+            crc: crc,
+            method: method,
+            compressed_size: comp_size,
+            size: size,
+            offset: offset
+        })
     }
     let cd_start = out.len()
     for i in 0..recs.len() {
@@ -145,11 +169,11 @@ pub fn zip_build(entries: Vec<ZipEntry>) -> Vec<u8> {
         w_u16(mut out, 20u64)
         w_u16(mut out, 20u64)
         w_u16(mut out, 0u64)
-        w_u16(mut out, 0u64)
+        w_u16(mut out, r.method.to_u64())
         w_u16(mut out, 0u64)
         w_u16(mut out, 0u64)
         w_u32(mut out, r.crc.to_u64())
-        w_u32(mut out, r.size)
+        w_u32(mut out, r.compressed_size)
         w_u32(mut out, r.size)
         w_u16(mut out, r.name.len())
         w_u16(mut out, 0u64)

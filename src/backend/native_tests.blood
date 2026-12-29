@@ -67,6 +67,27 @@ test "JSON backup round-trip restores data and settings" {
     }
 }
 
+test "ZIP writer deflates repetitive entries and reads them back" {
+    let text = ""
+    for _ in 0..200 {
+        text.push("inventory-backup-row\n")
+    }
+    let entries: Vec<ZipEntry> = [
+        ZipEntry { name: "sheet.xml", data: str_bytes(text.clone()) },
+        ZipEntry { name: "tiny.txt", data: str_bytes("ok") }
+    ]
+    let raw = zip_build(entries)
+    // 4200 bytes of repetitive XML compress to a small fraction of the input.
+    assert raw.len() < text.len()
+    assert raw.byte(8u64) == 8u8
+    let round = zip_read(raw.view_of())?
+    assert round.len() == 2
+    assert round[0].name == "sheet.xml"
+    assert round[0].data.len() == text.len()
+    assert round[1].name == "tiny.txt"
+    assert round[1].data.len() == 2u64
+}
+
 test "Excel backup round-trip restores data and settings" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("inventory-xlsx-")?
@@ -81,6 +102,8 @@ test "Excel backup round-trip restores data and settings" {
         write_excel_backup(mut db, path.clone())?
 
         let raw = std.sys.Fs.read(path.clone())?
+        // Workbook entries must be deflated, not stored raw (keeps backups ~10x smaller).
+        assert raw.byte(8u64) == 8u8
         let wb = parse_xlsx(raw.view_of())?
         assert wb.sheets.len() == 9
         match find_sheet(wb, "Settings") {

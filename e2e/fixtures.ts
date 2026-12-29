@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test as base, expect } from '@playwright/test'
+import { validateRequest, validateResponse } from './openapi'
 
 const REPO_ROOT = process.cwd()
 const APP_EXE = process.env.INVENTORY_APP_EXE ?? join(REPO_ROOT, 'dist', 'app', 'Inventory Pro.exe')
@@ -11,15 +12,19 @@ export { expect }
 
 /** POST to a channel on the isolated test server (same contract as window.api). */
 export async function api<T>(appUrl: string, channel: string, payload?: unknown): Promise<T> {
+  const body = payload === undefined ? {} : { payload }
+  validateRequest(channel, body)
   const response = await fetch(`${appUrl}/api/${encodeURIComponent(channel)}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ payload })
+    body: JSON.stringify(body)
   })
   if (!response.ok) {
     throw new Error(`${channel} → ${response.status}: ${await response.text()}`)
   }
-  return (await response.json()) as T
+  const result: unknown = await response.json()
+  validateResponse(`/api/${channel}`, 'post', result)
+  return result as T
 }
 
 type WorkerFixtures = { appUrl: string }
@@ -74,6 +79,7 @@ export const test = base.extend<object, WorkerFixtures>({
             signal: AbortSignal.timeout(500)
           })
           if (response.ok) {
+            validateResponse('/api/health', 'get', await response.json())
             healthy = true
             break
           }
@@ -87,6 +93,9 @@ export const test = base.extend<object, WorkerFixtures>({
         proc.kill()
         throw new Error(`E2E Blood backend failed to start on port ${port}.\n${logs}`)
       }
+
+      const networkInfo = await fetch(`${appUrl}/api/network-info`)
+      validateResponse('/api/network-info', 'get', await networkInfo.json())
 
       await use(appUrl)
 

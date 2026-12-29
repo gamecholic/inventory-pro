@@ -150,6 +150,21 @@ pub fn main() -> u8 {
     provide { Win } {
       provide { std.sys.Host } {
         let args = std.os.args()
+        if args_has(args.clone(), "--print-openapi") {
+            let yaml = openapi_yaml()
+            if yaml.len() == 0u64 { return 1u8 }
+            std.sys.Stdio.write_out(std.bytes.of_str(yaml)) catch { e => return 1u8 }
+            return 0u8
+        }
+        match arg_after(args.clone(), "--write-openapi") {
+            .Some(path) => {
+                let yaml = openapi_yaml()
+                if yaml.len() == 0u64 { return 1u8 }
+                std.sys.Fs.write(path.trim().clone(), std.bytes.of_str(yaml)) catch { e => return 1u8 }
+                return 0u8
+            }
+            .None => {}
+        }
         if args_has(args.clone(), "--add-firewall-rule") {
             let port = match arg_after(args.clone(), "--port") {
                 .Some(v) => std.num.parse_u16(v.trim()) ?? 0u16

@@ -62,6 +62,15 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
   payloads; Blood handlers validate with Zod-compatible messages. Invalid
   payloads answer 400 with the first issue; unknown channels 404; other
   failures 500 with the message.
+- [DECIDED] API contract: `src/backend/openapi.blood` + `openapi_schemas.blood`
+  own the OpenAPI 3.1 document and emit the committed root `openapi.yaml`
+  (`--write-openapi <path>` on the exe, `npm run api:openapi` from the repo).
+  Input component schemas mirror the renderer Zod schemas; response schemas
+  describe handler JSON. `tests/api-contract.test.ts` validates the document
+  with SwaggerParser, checks exact path parity with `api.ts` and backend
+  `dispatch()`, and compares every Zod input schema to its component; E2E
+  (`e2e/openapi.ts`) validates live requests/responses with Ajv. `blood test`
+  fails when `openapi.yaml` is stale.
 - [DECIDED] Backup: JSON dump plus native XLSX writer/reader in the Blood
   backend (`src/backend/backup.blood`, `excel.blood`, `zip.blood` — stored
   ZIP + CRC32 + inline-string cells, nine sheets: Settings, Categories,
@@ -76,12 +85,13 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
   History (§6.4) → `window.print()` in the browser tab; print CSS lives in
   `index.css`. No thermal printing.
 - [DECIDED] Tests: `vitest` for `src/renderer/domain`, renderer libs and repo-contract
-  checks (`npm test`); `blood test` for the Blood backend
-  (`src/backend/*_tests.blood`: handlers, static path rules,
+  checks (`npm test`; includes the OpenAPI/Zod contract test); `blood test` for
+  the Blood backend (`src/backend/*_tests.blood`: handlers, static path rules,
   math/validators, updater checksum parsing, JSON/Excel backup round-trips,
-  legacy workbook mapping; uses `INVENTORY_TEST_DB` or
-  `databasetest/inventory.db`); Playwright for E2E
-  (`npm run test:e2e`) against the real Blood exe. `npm run test:e2e` runs
+  legacy workbook mapping, committed OpenAPI freshness; uses
+  `INVENTORY_TEST_DB` or `databasetest/inventory.db`); Playwright for E2E
+  (`npm run test:e2e`) against the real Blood exe, with every request/response
+  validated against `openapi.yaml` via Ajv. `npm run test:e2e` runs
   `app:build` first; `e2e/fixtures.ts` spawns `dist/app/Inventory Pro.exe` with
   a temp `INVENTORY_DATA_DIR` per spec file on a random port
   (`INVENTORY_NO_OPEN=1`), navigates `page` to it, and fails the test on
@@ -102,12 +112,16 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
 src/backend/{main,boot,runtime,app_server,web,win_native.c,win.blood,
          handlers*,handlers_catalog,handlers_expenses,handlers_analytics_*,
          handlers_lifecycle,settings,db,util,backup,backup_status,zip,excel,
-         legacy,updater}.blood|.c               Blood native backend: HTTP/SSE
+         legacy,updater,openapi,openapi_schemas}.blood|.c
+                                                  Blood native backend: HTTP/SSE
                                                   Exchange, Win32 shim, all
                                                   /api channels, backup/Excel,
-                                                  updater, boot/lifecycle
+                                                  updater, OpenAPI contract,
+                                                  boot/lifecycle
 src/backend/*_tests.blood                       blood test suites
+openapi.yaml                                      generated API contract
 tests/*.test.ts                                   repo-contract checks (vitest)
+e2e/openapi.ts                                    Ajv request/response validation
 src/renderer/{main.tsx,App.tsx}                    React mount, shell, providers
 src/renderer/lib/{http-api,restart,pwa,utils}.ts   window.api over fetch, restart watch, SW
 src/renderer/{pages,hooks,stores,components,i18n}  UI (8 pages, 5 settings tabs)
@@ -115,7 +129,7 @@ src/renderer/public/{manifest.webmanifest,icons/}  PWA manifest + install icons
 src/renderer/pwa/sw.js                            service-worker template -> web/sw.js
 src/renderer/domain/{api,api-surface,settings,products,sale,sales,stock,normalizeTR,
         money,dates,units,analytics,expenses,backup,updater}.ts (+ *.test.ts)
-scripts/{build-app,build-installer,mock-updater-server.mjs}
+scripts/{build-app,build-installer,generate-openapi,mock-updater-server.mjs}
 packaging/{inventory-pro.iss,icon.ico}
 ```
 
@@ -158,7 +172,8 @@ pointer is read on each database-dir call and applied at boot.
   The Blood implementation uses the `http` package Exchange/SSE hub
   (`src/backend/app_server.blood`): all 75 `@/domain/api.ts` channels plus the
   internal `app:stop`, Zod-compatible 400 validation messages, unknown channel
-  404, non-POST 405 `Use POST`, 500 plain-text runtime errors.
+  404, non-POST 405 `Use POST`, 500 plain-text runtime errors. The same
+  contract is published as OpenAPI 3.1 in root `openapi.yaml`.
 - Static serving: `out/web` in dev (`INVENTORY_WEB_ROOT`/`WEB_ROOT`), `web/`
   beside the exe when packaged. Blood's `web.blood` serves GET/HEAD itself with
   precompressed `.br`/`.gz` content negotiation; hashed `assets/` are immutable

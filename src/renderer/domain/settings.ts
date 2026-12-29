@@ -38,6 +38,12 @@ export const receiptSettings = z.object({
 export const settingsSections = z.enum(['general', 'business', 'receipt'])
 export type SettingsSection = z.infer<typeof settingsSections>
 
+/** `settings:update` payload: one section plus a partial patch for it. */
+export const settingsUpdateInput = z.object({
+  section: settingsSections,
+  patch: z.record(z.unknown())
+})
+
 export const settingsValues = z.object({
   general: generalSettings,
   business: businessSettings,

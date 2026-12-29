@@ -177,6 +177,13 @@ describe('OpenAPI contract', () => {
     await expect(SwaggerParser.validate(specPath)).resolves.toBeTruthy()
   })
 
+  it('keeps package.json, backend APP_VERSION and openapi.yaml on one version', () => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string }
+    const versionSource = readFileSync(join(root, 'src', 'backend', 'version.blood'), 'utf8')
+    expect(versionSource).toContain(`pub const APP_VERSION: str = "${pkg.version}"`)
+    expect(doc.info.version).toBe(pkg.version)
+  })
+
   it('documents exactly the renderer channels plus the system endpoints', () => {
     const expected = [
       ...channels.map((channel) => `/api/${channel}`),

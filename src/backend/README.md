@@ -16,6 +16,7 @@ opens a new tab in the user's browser.
 | File | Purpose |
 | --- | --- |
 | `main.blood` | Entry point: CLI modes (`--stop`, `--restart`, `--add-firewall-rule`), service layers, boot/relaunch flow |
+| `version.blood` | `APP_VERSION`, rewritten from `package.json` by `scripts/build-app.ts` and checked by `tests/api-contract.test.ts` |
 | `boot.blood` | Paths (`user_data_dir` with legacy `%APPDATA%` fallback, `resolve_web_root`), single-instance/health probe, relaunch, stop, firewall, browser open, `<exe>.old` cleanup |
 | `runtime.blood` | Shareable `Runtime` service: bound port/host and shutdown hook |
 | `app_server.blood` | `http.Exchange` routes: `POST /api/<channel>`, `GET /api/health`, `GET /api/network-info`, SSE `/api/backup-events`, static fallback, hourly ticker (`AppTicker`) |
@@ -33,7 +34,7 @@ opens a new tab in the user's browser.
 | `util.blood` | Money math, stock status, Turkish normalization, JSON string/number formatting, validators, time helpers |
 | `backup.blood` | JSON backup collect/replace (SQL-literal inserts in one transaction) |
 | `backup_status.blood` | Backup directory info, sync badge / shell overlay reader, scheduled-backup bookkeeping |
-| `zip.blood` | Minimal ZIP writer (stored + CRC32) and reader (deflate via stdlib) + XLSX parser |
+| `zip.blood` | Minimal ZIP writer (deflate when smaller, stored fallback, CRC32) and reader (stored/deflate via stdlib) + XLSX parser |
 | `excel.blood` | XLSX backup writer/reader: 9 sheets (Settings, Categories, Suppliers, Products, Sales, SaleItems, ExpenseCategories, Expenses, StockAdjustments) |
 | `legacy.blood` | Old-app Excel workbook → current backup contract mapping |
 | `updater.blood` | GitHub Releases check/download/SHA-256 checksum/installer spawn (`Updater` service) |
@@ -146,6 +147,10 @@ Cancel).
   JSON/Excel export+import round-trip, `db:reset`, `app:restart` + `--stop`
   (including with `PORT` set), updater check/download with valid and mismatched
   SHA-256, `%APPDATA%` legacy DB fallback
+- Updater flows verified against `scripts/mock-updater-server.mjs`: Bun
+  v1.3.18 → Blood v1.3.19 and Blood v1.3.19 → Blood v1.3.20 (check, SHA-256
+  download, silent install, same-port relaunch, `/api/health` reports the new
+  version)
 - `npm run app:build` → `dist/app/Inventory Pro.exe` (PE subsystem 2, ~8.5 MB);
   `npm run app:installer` → Inno Setup installer installs and runs the exe
   (`/api/health`, `/`, `app:ping`) and uninstalls cleanly

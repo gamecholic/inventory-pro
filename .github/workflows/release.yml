@@ -64,6 +64,9 @@ jobs:
       - name: Install Inno Setup
         run: choco install innosetup -y
       - run: npm run app:installer
+      - name: Refresh generated API contract for the new version
+        if: ${{ !inputs.dry_run }}
+        run: npm run api:openapi
       - name: Checksums for the updater
         shell: pwsh
         run: |
@@ -85,7 +88,7 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
-          git add package.json package-lock.json
+          git add package.json package-lock.json src/backend/version.blood openapi.yaml
           git commit -m "chore: release v${{ steps.bump.outputs.version }}"
           git tag "v${{ steps.bump.outputs.version }}"
           git push --no-verify origin "HEAD:${{ github.ref_name }}" "v${{ steps.bump.outputs.version }}"

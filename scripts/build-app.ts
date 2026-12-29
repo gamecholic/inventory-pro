@@ -32,6 +32,15 @@ const iconPath = join(root, 'packaging/icon.ico')
 const bloodDir = join(root, 'src/backend')
 
 console.log(`building Inventory Pro ${pkg.version}`)
+// The backend reports APP_VERSION on /api/health, app:version and updater
+// checks; bake the package.json version into its source before building.
+const versionFile = join(bloodDir, 'version.blood')
+const versionSource = readFileSync(versionFile, 'utf-8')
+const nextVersionSource = versionSource.replace(
+  /pub const APP_VERSION: str = "[^"]*"/,
+  `pub const APP_VERSION: str = "${pkg.version}"`
+)
+if (nextVersionSource !== versionSource) writeFileSync(versionFile, nextVersionSource)
 rmSync(outDir, { recursive: true, force: true })
 mkdirSync(outDir, { recursive: true })
 

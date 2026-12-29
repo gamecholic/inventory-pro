@@ -28,7 +28,10 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
   a new port and opens one. The previous exe is kept as `<exe>.old` for
   rollback until the next launch deletes it. Releases are cut by
   `.github/workflows/release.yml` (verify:fast, Blood 0.0.23 + LLVM install,
-  version bump, installer, checksums, tag + Release assets). Download
+  version bump, installer, checksums, tag + Release assets). `scripts/build-app.ts`
+  bakes `package.json`'s version into `src/backend/version.blood`; the release
+  workflow then runs `npm run api:openapi` so the shipped backend, health/version
+  response and `openapi.yaml` all report the new version. Download
   progress is polled from the server; `scripts/mock-updater-server.mjs` +
   `INVENTORY_UPDATE_API_URL` provide a local update endpoint for testing.
 - [DECIDED] Frontend: Vite + React + TypeScript + React Router (8 routes, lazy
@@ -112,7 +115,7 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
 src/backend/{main,boot,runtime,app_server,web,win_native.c,win.blood,
          handlers*,handlers_catalog,handlers_expenses,handlers_analytics_*,
          handlers_lifecycle,settings,db,util,backup,backup_status,zip,excel,
-         legacy,updater,openapi,openapi_schemas}.blood|.c
+         legacy,updater,openapi,openapi_schemas,version}.blood|.c
                                                   Blood native backend: HTTP/SSE
                                                   Exchange, Win32 shim, all
                                                   /api channels, backup/Excel,

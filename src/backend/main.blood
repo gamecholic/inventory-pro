@@ -7,7 +7,6 @@ namespace inventory_blood_backend
 //  the Exchange + SSE hub + ticker stack.
 // ============================================================
 
-const APP_VERSION: str = "1.3.18"
 const MIN_PORT: u16 = 5178u16
 const MAX_PORT: u16 = 5188u16
 

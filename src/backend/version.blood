@@ -1,0 +1,4 @@
+namespace inventory_blood_backend
+
+// Generated from package.json version by scripts/build-app.ts; enforced by tests.
+pub const APP_VERSION: str = "1.3.18"

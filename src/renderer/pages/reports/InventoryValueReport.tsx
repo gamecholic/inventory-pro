@@ -15,7 +15,7 @@ import {
   ChartTooltipContent,
   type ChartConfig
 } from '@/components/ui/chart'
-import { chartMoneyFormatter, formatMoney, round2 } from '@shared/money'
+import { chartMoneyFormatter, formatMoney, round2 } from '@/domain/money'
 import { useInventoryValue } from '@/hooks/useReports'
 import { useSettings } from '@/hooks/useSettings'
 import { ReportEmpty, ReportError, ReportLoading } from './ReportState'

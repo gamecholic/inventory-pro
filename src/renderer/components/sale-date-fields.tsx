@@ -3,7 +3,7 @@ import { subDays } from 'date-fns'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { toLocalDateInput } from '@shared/dates'
+import { toLocalDateInput } from '@/domain/dates'
 
 /**
  * Shared local date + time inputs for recording a forgotten/late sale or

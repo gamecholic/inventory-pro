@@ -1,7 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { useTranslation } from 'react-i18next'
-import type { StockAdjustInput } from '@shared/stock'
+import type { StockAdjustInput } from '@/domain/stock'
 
 /** Left-pane product search (features §5.1). Query key includes the text. */
 export function useProductSearch(query: string) {

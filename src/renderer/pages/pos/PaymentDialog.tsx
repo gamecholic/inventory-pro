@@ -21,10 +21,10 @@ import {
   AlertDialogHeader,
   AlertDialogTitle
 } from '@/components/ui/alert-dialog'
-import { cartSubtotal, computeChange, computeDiscount, computeShortfall, type PaymentMethod } from '@shared/sale'
-import { formatMoney, round2 } from '@shared/money'
-import { parsePastDateTime, toISO, toLocalDateInput, toLocalTimeInput } from '@shared/dates'
-import type { Receipt } from '@shared/sale'
+import { cartSubtotal, computeChange, computeDiscount, computeShortfall, type PaymentMethod } from '@/domain/sale'
+import { formatMoney, round2 } from '@/domain/money'
+import { parsePastDateTime, toISO, toLocalDateInput, toLocalTimeInput } from '@/domain/dates'
+import type { Receipt } from '@/domain/sale'
 import { SaleDateFields } from '@/components/sale-date-fields'
 import { useCartStore } from '@/stores/cart'
 import { useSettings } from '@/hooks/useSettings'

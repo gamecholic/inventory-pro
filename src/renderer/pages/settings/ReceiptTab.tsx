@@ -14,11 +14,11 @@ import {
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { defaultSettings, receiptSettings } from '@shared/settings'
-import type { StoreCurrency } from '@shared/money'
-import { formatMoney } from '@shared/money'
-import type { StoreDateFormat } from '@shared/dates'
-import { formatISO } from '@shared/dates'
+import { defaultSettings, receiptSettings } from '@/domain/settings'
+import type { StoreCurrency } from '@/domain/money'
+import { formatMoney } from '@/domain/money'
+import type { StoreDateFormat } from '@/domain/dates'
+import { formatISO } from '@/domain/dates'
 import { useSettings, useUpdateSettings } from '@/hooks/useSettings'
 
 /** Features §9.3 — custom receipt header/footer, logo toggle. */

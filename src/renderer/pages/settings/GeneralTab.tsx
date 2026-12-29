@@ -36,11 +36,11 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger
 } from '@/components/ui/alert-dialog'
-import { defaultSettings, generalSettings, type SettingsValues } from '@shared/settings'
-import type { StoreCurrency } from '@shared/money'
-import { formatMoney } from '@shared/money'
-import type { StoreDateFormat } from '@shared/dates'
-import { formatISO } from '@shared/dates'
+import { defaultSettings, generalSettings, type SettingsValues } from '@/domain/settings'
+import type { StoreCurrency } from '@/domain/money'
+import { formatMoney } from '@/domain/money'
+import type { StoreDateFormat } from '@/domain/dates'
+import { formatISO } from '@/domain/dates'
 import { settingsKey, useSettings, useUpdateSettings } from '@/hooks/useSettings'
 import { restartServer } from '@/lib/restart'
 import QRCode from 'react-qr-code'

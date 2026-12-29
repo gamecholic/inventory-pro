@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
-import { stockStatus } from '@shared/products'
-import { unitShort } from '@shared/units'
+import { stockStatus } from '@/domain/products'
+import { unitShort } from '@/domain/units'
 
 /** `<qty> <unit> (<status>)` — red out, amber low, green in. Shared by product list and stock cards. */
 export function StockBadge({

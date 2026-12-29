@@ -7,8 +7,8 @@ import type { DateRange } from 'react-day-picker'
 import { Button } from '@/components/ui/button'
 import { Calendar } from '@/components/ui/calendar'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { formatISO } from '@shared/dates'
-import { presetRange, type DatePreset } from '@shared/dates'
+import { formatISO } from '@/domain/dates'
+import { presetRange, type DatePreset } from '@/domain/dates'
 import { useSettings } from '@/hooks/useSettings'
 
 const PRESETS: DatePreset[] = ['today', 'week', 'month', 'year', 'lastMonth', 'lastYear', 'last5Years']

@@ -18,8 +18,8 @@ import {
   TableHeader,
   TableRow
 } from '@/components/ui/table'
-import { formatMoney } from '@shared/money'
-import { dayBounds, formatDateTime, presetRange } from '@shared/dates'
+import { formatMoney } from '@/domain/money'
+import { dayBounds, formatDateTime, presetRange } from '@/domain/dates'
 import type { DateRange } from 'react-day-picker'
 import { DateRangePicker } from '@/components/date-range-picker'
 import { useSales } from '@/hooks/useSales'

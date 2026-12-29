@@ -13,9 +13,9 @@ import {
   SelectTrigger,
   SelectValue
 } from '@/components/ui/select'
-import { cartSubtotal, computeDiscount, type DiscountType, type PaymentMethod } from '@shared/sale'
-import { formatMoney, round2 } from '@shared/money'
-import { unitShort } from '@shared/units'
+import { cartSubtotal, computeDiscount, type DiscountType, type PaymentMethod } from '@/domain/sale'
+import { formatMoney, round2 } from '@/domain/money'
+import { unitShort } from '@/domain/units'
 import { useCartStore } from '@/stores/cart'
 import { useSettings } from '@/hooks/useSettings'
 

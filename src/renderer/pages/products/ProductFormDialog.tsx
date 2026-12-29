@@ -20,10 +20,10 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
-import { productInput, type CategoryRow, type ProductInput, type ProductRow } from '@shared/products'
-import { round2 } from '@shared/money'
-import { UNITS, unitLong, unitShort } from '@shared/units'
-import type { SupplierRow } from '@shared/products'
+import { productInput, type CategoryRow, type ProductInput, type ProductRow } from '@/domain/products'
+import { round2 } from '@/domain/money'
+import { UNITS, unitLong, unitShort } from '@/domain/units'
+import type { SupplierRow } from '@/domain/products'
 import { useCreateProduct, useUpdateProduct } from '@/hooks/useCatalog'
 
 const num = (v: number): number => (Number.isNaN(v) ? 0 : v)

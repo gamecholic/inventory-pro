@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { endOfDay, endOfMonth, startOfDay, startOfMonth } from 'date-fns'
-import type { AffinityInput, DeadStockInput, LowMarginInput, RangeInput, TopProductsInput } from '@shared/analytics'
+import type { AffinityInput, DeadStockInput, LowMarginInput, RangeInput, TopProductsInput } from '@/domain/analytics'
 
 /** Current calendar month as an ISO range — the dashboard's default window. */
 export function currentMonthRange(): RangeInput {

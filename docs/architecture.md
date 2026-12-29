@@ -58,7 +58,7 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
   to Home Screen), stored in localStorage and hidden in standalone mode. The
   window talks to the same local server: no shop data is cached, and the
   backend process must be running.
-- [DECIDED] Validation: Zod schemas in `shared/` for renderer forms + API
+- [DECIDED] Validation: Zod schemas in `src/renderer/domain/` for renderer forms + API
   payloads; Blood handlers validate with Zod-compatible messages. Invalid
   payloads answer 400 with the first issue; unknown channels 404; other
   failures 500 with the message.
@@ -75,7 +75,7 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
 - [DECIDED] Print: one HTML receipt template shared by POS (§3.11) and Sales
   History (§6.4) → `window.print()` in the browser tab; print CSS lives in
   `index.css`. No thermal printing.
-- [DECIDED] Tests: `vitest` for `src/shared`, renderer libs and repo-contract
+- [DECIDED] Tests: `vitest` for `src/renderer/domain`, renderer libs and repo-contract
   checks (`npm test`); `blood test` for the Blood backend
   (`src/backend/*_tests.blood`: handlers, static path rules,
   math/validators, updater checksum parsing, JSON/Excel backup round-trips,
@@ -92,7 +92,7 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
   `app:installer` with the Blood toolchain.
 - [DECIDED] Dates at API boundary: every request/response carries dates as
   ISO8601 UTC strings (`z.string().datetime()`). Renderer converts Date/preset →
-  ISO at the edge via `shared/dates.toISO()`; server parses/stores/filters in
+  ISO at the edge via `@/domain/dates.toISO()`; server parses/stores/filters in
   UTC and returns ISO. SQLite stores ISO text. No local-format or epoch-ms on
   the wire. This kills TZ bugs in dashboard/report/chart filters.
 
@@ -113,7 +113,7 @@ src/renderer/lib/{http-api,restart,pwa,utils}.ts   window.api over fetch, restar
 src/renderer/{pages,hooks,stores,components,i18n}  UI (8 pages, 5 settings tabs)
 src/renderer/public/{manifest.webmanifest,icons/}  PWA manifest + install icons
 src/renderer/pwa/sw.js                            service-worker template -> web/sw.js
-src/shared/{api,api-surface,settings,products,sale,sales,stock,normalizeTR,
+src/renderer/domain/{api,api-surface,settings,products,sale,sales,stock,normalizeTR,
         money,dates,units,analytics,expenses,backup,updater}.ts (+ *.test.ts)
 scripts/{build-app,build-installer,mock-updater-server.mjs}
 packaging/{inventory-pro.iss,icon.ico}
@@ -144,11 +144,11 @@ pointer is read on each database-dir call and applied at boot.
   it. ESLint
   `no-restricted-imports` blocks renderer → Node `fs`/database modules.
 - Renderer never touches `fs` or the database (ESLint). Shop data goes
-  through `window.api.*` (typed by `shared/api-surface.ts`); direct network calls
+  through `window.api.*` (typed by `@/domain/api-surface.ts`); direct network calls
   are limited to the transport/health/backup-event plumbing (`lib/http-api.ts`,
   `lib/restart.ts`, the LAN-info fetch and the `App.tsx` SSE watch).
-- Contracts first: channel names + Zod input schemas in `shared/api.ts`, typed
-  surface in `shared/api-surface.ts`, then the Blood handler in
+- Contracts first: channel names + Zod input schemas in `src/renderer/domain/api.ts`, typed
+  surface in `src/renderer/domain/api-surface.ts`, then the Blood handler in
   `src/backend/handlers*.blood` with matching validation and tests, then the
   renderer hook. No `any` across the boundary.
 - HTTP: `POST /api/<channel>` with `{ payload }`; `GET /api/health` (pid,
@@ -156,7 +156,7 @@ pointer is read on each database-dir call and applied at boot.
   `GET /api/network-info` (LAN IP, port, bind state, URL); `GET
   /api/backup-events` (SSE for scheduled-backup failures, 15 s heartbeat).
   The Blood implementation uses the `http` package Exchange/SSE hub
-  (`src/backend/app_server.blood`): all 75 `shared/api.ts` channels plus the
+  (`src/backend/app_server.blood`): all 75 `@/domain/api.ts` channels plus the
   internal `app:stop`, Zod-compatible 400 validation messages, unknown channel
   404, non-POST 405 `Use POST`, 500 plain-text runtime errors.
 - Static serving: `out/web` in dev (`INVENTORY_WEB_ROOT`/`WEB_ROOT`), `web/`
@@ -168,7 +168,7 @@ pointer is read on each database-dir call and applied at boot.
   `application/manifest+json`; traversal attempts and missing extension files
   stay 404.
 - Settings live in a `settings` key-value table (one JSON row per section),
-  merged over `shared/settings.ts` defaults. Stored legacy flags are migrated on
+  merged over `src/renderer/domain/settings.ts` defaults. Stored legacy flags are migrated on
   read (`backupOnClose` / `autoBackup` → `scheduledBackup`, `startMaximized`
   dropped). Display prefs (language/currency/dates) are read from the
   `['settings']` TanStack Query cache.

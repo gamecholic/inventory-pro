@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { useTranslation } from 'react-i18next'
 import i18n from '@/i18n'
-import type { SettingsSection } from '@shared/settings'
+import type { SettingsSection } from '@/domain/settings'
 
 export const settingsKey = ['settings'] as const
 

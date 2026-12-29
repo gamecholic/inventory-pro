@@ -1,4 +1,4 @@
-import { createApi, type Invoke } from '@shared/api-surface'
+import { createApi, type Invoke } from '@/domain/api-surface'
 
 /**
  * Browser transport. Installs `window.api` over HTTP so every renderer call

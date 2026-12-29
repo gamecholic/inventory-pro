@@ -23,7 +23,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger
 } from '@/components/ui/alert-dialog'
-import type { CategoryRow } from '@shared/products'
+import type { CategoryRow } from '@/domain/products'
 import { useCategories, useDeleteCategory } from '@/hooks/useCatalog'
 import { CategoryFormDialog } from './CategoryFormDialog'
 

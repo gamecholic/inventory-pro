@@ -14,8 +14,8 @@ import {
 } from '@/components/ui/dialog'
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar'
 import { useSettings } from '@/hooks/useSettings'
-import { formatDateTime, formatTime } from '@shared/dates'
-import type { BackupStatusReason } from '@shared/backup'
+import { formatDateTime, formatTime } from '@/domain/dates'
+import type { BackupStatusReason } from '@/domain/backup'
 
 const FAST_POLL_MS = 3_000
 const SETTLE_POLL_MS = 5_000

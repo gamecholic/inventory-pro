@@ -1,7 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { useTranslation } from 'react-i18next'
-import type { SaleListFilter } from '@shared/sales'
+import type { SaleListFilter } from '@/domain/sales'
 
 export const salesKey = (filter: SaleListFilter) => ['sales', filter] as const
 export const saleKey = (id: number | null) => ['sale', id] as const

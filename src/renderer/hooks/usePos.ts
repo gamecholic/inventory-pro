@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { useTranslation } from 'react-i18next'
-import type { CheckoutInput } from '@shared/sale'
-import type { Receipt } from '@shared/sale'
+import type { CheckoutInput } from '@/domain/sale'
+import type { Receipt } from '@/domain/sale'
 
 /** Full active catalog for the grid (shop-scale; filtered client-side per §3.1). */
 export function usePosCatalog() {

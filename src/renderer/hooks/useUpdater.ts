@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { useTranslation } from 'react-i18next'
-import type { UpdaterCheck, UpdaterProgress } from '@shared/updater'
+import type { UpdaterCheck, UpdaterProgress } from '@/domain/updater'
 import { useUpdaterStore } from '@/stores/updater'
 
 export const updaterKey = ['updater'] as const

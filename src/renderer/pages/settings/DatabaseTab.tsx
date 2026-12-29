@@ -31,7 +31,7 @@ import { useSettings, useUpdateSettings } from '@/hooks/useSettings'
 import { backupDirKey, useBackupDir } from '@/hooks/useBackupDir'
 import { dbDirKey, useDbDir } from '@/hooks/useDbDir'
 import { restartServer } from '@/lib/restart'
-import { formatDateTime } from '@shared/dates'
+import { formatDateTime } from '@/domain/dates'
 
 type BackupAction = 'export-json' | 'import-json' | 'export-excel' | 'import-excel' | 'import-legacy-excel' | 'reset'
 

@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts'
 import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent, type ChartConfig } from '@/components/ui/chart'
-import { chartMoneyFormatter } from '@shared/money'
+import { chartMoneyFormatter } from '@/domain/money'
 import { useRevenueTrend } from '@/hooks/useReports'
 import { useSettings } from '@/hooks/useSettings'
 import { Panel } from './Panel'

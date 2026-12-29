@@ -1,6 +1,6 @@
 import { create } from 'zustand'
-import type { DiscountType } from '@shared/sale'
-import type { ProductRow } from '@shared/products'
+import type { DiscountType } from '@/domain/sale'
+import type { ProductRow } from '@/domain/products'
 
 export interface CartItem {
   product: ProductRow

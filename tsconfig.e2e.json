@@ -3,9 +3,8 @@
   "compilerOptions": {
     "types": ["node", "vitest/globals"],
     "paths": {
-      "@shared/*": ["./src/shared/*"],
       "@/*": ["./src/renderer/*"]
     }
   },
-  "include": ["e2e/**/*", "src/renderer/api.d.ts", "src/shared/**/*"]
+  "include": ["e2e/**/*", "src/renderer/api.d.ts", "src/renderer/domain/**/*"]
 }

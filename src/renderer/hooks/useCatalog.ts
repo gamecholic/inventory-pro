@@ -6,7 +6,7 @@ import type {
   ProductInput,
   ProductListFilter,
   SupplierInput
-} from '@shared/products'
+} from '@/domain/products'
 
 export const productsKey = (filter: ProductListFilter) => ['products', filter] as const
 export const categoriesKey = ['categories'] as const

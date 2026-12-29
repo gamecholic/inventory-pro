@@ -13,7 +13,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { supplierInput, type SupplierInput, type SupplierRow } from '@shared/products'
+import { supplierInput, type SupplierInput, type SupplierRow } from '@/domain/products'
 import { useCreateSupplier, useUpdateSupplier } from '@/hooks/useCatalog'
 
 /** Create/edit dialog (features §4.6). */

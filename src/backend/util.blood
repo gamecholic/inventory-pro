@@ -36,7 +36,7 @@ pub fn margin_of(profit: f64, revenue: f64) -> f64 {
     if revenue > 0.0 { (profit / revenue) * 100.0 } else { 0.0 }
 }
 
-/// Features 3.7 discount rules, exact port of `computeDiscount` in src/shared/sale.ts.
+/// Features 3.7 discount rules, exact port of `computeDiscount` in src/renderer/domain/sale.ts.
 pub fn compute_discount(subtotal: f64, dtype: str, value: f64) -> f64 {
     let base = if subtotal <= 0.0 { 0.0 } else { subtotal }
     if !is_finite_f64(value) || value <= 0.0 { return 0.0 }
@@ -56,7 +56,7 @@ pub fn compute_change(paid: f64, total: f64) -> f64 {
     if d > 0.0 { d } else { 0.0 }
 }
 
-/// 0 = out, 1 = low, 2 = in (matches stockStatus in src/shared/products.ts).
+/// 0 = out, 1 = low, 2 = in (matches stockStatus in src/renderer/domain/products.ts).
 pub fn stock_state(qty: f64, threshold: f64) -> u8 {
     if qty <= 0.0 {
         0u8

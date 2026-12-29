@@ -647,7 +647,7 @@ The right column is the answer, not a preview table. It updates live:
 - Stock value: `$120.00 → $350.00`.
 - Selling price: current, editable in place; margin `33.3% → 27.1%`.
 - `Keep 33.3% → sell at $16.41` sets the selling price that restores the old
-  margin (`priceForMargin` in `shared/stock.ts`).
+  margin (`priceForMargin` in `renderer/domain/stock.ts`).
 - Loss warning when the selling price is below the new average cost.
 
 Formula unchanged: add = weighted average `(old value + qty × unit cost) ÷ new

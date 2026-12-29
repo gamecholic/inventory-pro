@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { formatMoney } from '@shared/money'
+import { formatMoney } from '@/domain/money'
 import { currentMonthRange, useFinancialMetrics, useInventoryOverview } from '@/hooks/useReports'
 import { useSettings } from '@/hooks/useSettings'
 

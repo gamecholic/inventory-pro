@@ -17,9 +17,9 @@ import {
   TableHeader,
   TableRow
 } from '@/components/ui/table'
-import { formatMoney } from '@shared/money'
-import { formatISO } from '@shared/dates'
-import { unitShort } from '@shared/units'
+import { formatMoney } from '@/domain/money'
+import { formatISO } from '@/domain/dates'
+import { unitShort } from '@/domain/units'
 import { useDeadStockReport } from '@/hooks/useReports'
 import { useSettings } from '@/hooks/useSettings'
 import { ReportEmpty, ReportError, ReportLoading } from './ReportState'

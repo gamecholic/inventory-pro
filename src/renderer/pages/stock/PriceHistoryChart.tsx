@@ -7,8 +7,8 @@ import {
   ChartTooltip,
   type ChartConfig
 } from '@/components/ui/chart'
-import { formatMoney, type StoreCurrency } from '@shared/money'
-import { formatDateTime } from '@shared/dates'
+import { formatMoney, type StoreCurrency } from '@/domain/money'
+import { formatDateTime } from '@/domain/dates'
 import { usePriceHistory } from '@/hooks/useStock'
 import { useSettings } from '@/hooks/useSettings'
 

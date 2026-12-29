@@ -28,11 +28,11 @@ import {
   TableHeader,
   TableRow
 } from '@/components/ui/table'
-import { formatMoney } from '@shared/money'
-import { formatDateTime, formatISO, parsePastDateTime, toISO, toLocalDateInput, toLocalTimeInput } from '@shared/dates'
-import { unitShort } from '@shared/units'
-import type { SaleDetail } from '@shared/sales'
-import type { Receipt } from '@shared/sale'
+import { formatMoney } from '@/domain/money'
+import { formatDateTime, formatISO, parsePastDateTime, toISO, toLocalDateInput, toLocalTimeInput } from '@/domain/dates'
+import { unitShort } from '@/domain/units'
+import type { SaleDetail } from '@/domain/sales'
+import type { Receipt } from '@/domain/sale'
 import { SaleDateFields } from '@/components/sale-date-fields'
 import { ReceiptDialog } from '@/pages/pos/ReceiptDialog'
 import { useCancelSale, useSale, useUpdateSaleDate } from '@/hooks/useSales'

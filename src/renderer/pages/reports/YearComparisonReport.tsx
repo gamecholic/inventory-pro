@@ -22,7 +22,7 @@ import {
   TableHeader,
   TableRow
 } from '@/components/ui/table'
-import { formatMoney, type StoreCurrency } from '@shared/money'
+import { formatMoney, type StoreCurrency } from '@/domain/money'
 import { useYearComparisonReport } from '@/hooks/useReports'
 import { useSettings } from '@/hooks/useSettings'
 import { ReportEmpty, ReportError, ReportLoading } from './ReportState'

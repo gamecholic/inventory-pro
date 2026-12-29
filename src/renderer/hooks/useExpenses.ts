@@ -1,7 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { useTranslation } from 'react-i18next'
-import type { ExpenseCategoryInput, ExpenseFilter, ExpenseInput } from '@shared/expenses'
+import type { ExpenseCategoryInput, ExpenseFilter, ExpenseInput } from '@/domain/expenses'
 
 export const expensesKey = (filter: ExpenseFilter) => ['expenses', filter] as const
 export const expenseCategoriesKey = ['expense-categories'] as const

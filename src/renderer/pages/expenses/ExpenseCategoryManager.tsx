@@ -26,7 +26,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle
 } from '@/components/ui/alert-dialog'
-import type { ExpenseCategoryRow } from '@shared/expenses'
+import type { ExpenseCategoryRow } from '@/domain/expenses'
 import { useDeleteExpenseCategory, useExpenseCategories } from '@/hooks/useExpenses'
 import { ExpenseCategoryDialog } from './ExpenseCategoryDialog'
 

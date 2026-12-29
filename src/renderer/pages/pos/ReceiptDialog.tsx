@@ -7,10 +7,10 @@ import {
   DialogHeader,
   DialogTitle
 } from '@/components/ui/dialog'
-import { formatMoney } from '@shared/money'
-import { formatDateTime, formatISO } from '@shared/dates'
-import { unitShort } from '@shared/units'
-import type { Receipt } from '@shared/sale'
+import { formatMoney } from '@/domain/money'
+import { formatDateTime, formatISO } from '@/domain/dates'
+import { unitShort } from '@/domain/units'
+import type { Receipt } from '@/domain/sale'
 import { useSettings } from '@/hooks/useSettings'
 
 /**

@@ -8,7 +8,7 @@ import {
   TableRow
 } from '@/components/ui/table'
 import { Badge } from '@/components/ui/badge'
-import { unitShort } from '@shared/units'
+import { unitShort } from '@/domain/units'
 import { useReorderReport } from '@/hooks/useReports'
 import { ReportEmpty, ReportError, ReportLoading } from './ReportState'
 

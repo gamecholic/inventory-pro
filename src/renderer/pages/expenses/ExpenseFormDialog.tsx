@@ -21,9 +21,9 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
-import { EXPENSE_PAYMENTS, expenseInput, type ExpenseInput } from '@shared/expenses'
-import type { ExpenseCategoryRow, ExpenseRow } from '@shared/expenses'
-import { toISO } from '@shared/dates'
+import { EXPENSE_PAYMENTS, expenseInput, type ExpenseInput } from '@/domain/expenses'
+import type { ExpenseCategoryRow, ExpenseRow } from '@/domain/expenses'
+import { toISO } from '@/domain/dates'
 import { useCreateExpense, useUpdateExpense } from '@/hooks/useExpenses'
 
 const num = (v: number): number => (Number.isNaN(v) ? 0 : v)

@@ -29,8 +29,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle
 } from '@/components/ui/alert-dialog'
-import { formatMoney } from '@shared/money'
-import type { ProductListFilter, ProductRow } from '@shared/products'
+import { formatMoney } from '@/domain/money'
+import type { ProductListFilter, ProductRow } from '@/domain/products'
 import { useArchiveProduct, useCategories, useProducts, useRestoreProduct, useSuppliers } from '@/hooks/useCatalog'
 import { useSettings } from '@/hooks/useSettings'
 import { ProductFormDialog } from './ProductFormDialog'

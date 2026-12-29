@@ -3,7 +3,7 @@ import { format, parseISO } from 'date-fns'
 import { enUS, tr } from 'date-fns/locale'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import type { RangeInput } from '@shared/analytics'
+import type { RangeInput } from '@/domain/analytics'
 
 /** Long localized period label, e.g. "For period: 1 September 2026 to 30 September 2026" (§8.1). */
 export function PeriodLabel({ range }: { range: RangeInput }): React.JSX.Element {

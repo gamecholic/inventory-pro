@@ -72,11 +72,11 @@ export default tseslint.config(
         {
           selector:
             "NewExpression[callee.object.name='Intl'][callee.property.name=/^(NumberFormat|DateTimeFormat|RelativeTimeFormat)$/]",
-          message: 'Use shared/money.formatMoney() or shared/dates.formatISO() so formatting stays consistent.'
+          message: 'Use @/domain/money.formatMoney() or @/domain/dates.formatISO() so formatting stays consistent.'
         },
         {
           selector: "CallExpression[callee.property.name=/^(toLocaleString|toLocaleDateString|toLocaleTimeString)$/]",
-          message: 'Use shared/money.formatMoney() or shared/dates.formatISO() so formatting stays consistent.'
+          message: 'Use @/domain/money.formatMoney() or @/domain/dates.formatISO() so formatting stays consistent.'
         },
         {
           selector: "Literal[value=/^#[0-9a-fA-F]{3,8}$/]",
@@ -95,6 +95,13 @@ export default tseslint.config(
     ],
     rules: {
       'no-restricted-globals': 'off'
+    }
+  },
+  {
+    // Domain money formatting owns the single Intl.NumberFormat call the rule points to.
+    files: ['src/renderer/domain/money.ts'],
+    rules: {
+      'no-restricted-syntax': 'off'
     }
   },
   {

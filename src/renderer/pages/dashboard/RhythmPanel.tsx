@@ -11,9 +11,9 @@ import {
   SelectTrigger,
   SelectValue
 } from '@/components/ui/select'
-import { formatMoney } from '@shared/money'
-import { toISO } from '@shared/dates'
-import type { RangeInput } from '@shared/analytics'
+import { formatMoney } from '@/domain/money'
+import { toISO } from '@/domain/dates'
+import type { RangeInput } from '@/domain/analytics'
 import { useHourlySales, useMonthlyAverages, useWeekdayAverages } from '@/hooks/useReports'
 import { useSettings } from '@/hooks/useSettings'
 import { Panel } from './Panel'

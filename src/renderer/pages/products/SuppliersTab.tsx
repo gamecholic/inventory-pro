@@ -22,7 +22,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger
 } from '@/components/ui/alert-dialog'
-import type { SupplierRow } from '@shared/products'
+import type { SupplierRow } from '@/domain/products'
 import { useDeleteSupplier, useSuppliers } from '@/hooks/useCatalog'
 import { SupplierFormDialog } from './SupplierFormDialog'
 

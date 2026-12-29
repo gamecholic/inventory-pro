@@ -67,8 +67,7 @@ export default defineConfig({
   base: '/',
   resolve: {
     alias: {
-      '@': resolve('src/renderer'),
-      '@shared': resolve('src/shared')
+      '@': resolve('src/renderer')
     }
   },
   plugins: [react(), tailwindcss(), pwaServiceWorker(), compressAssets()],

@@ -16,7 +16,7 @@ import {
   TableHeader,
   TableRow
 } from '@/components/ui/table'
-import type { RangeInput } from '@shared/analytics'
+import type { RangeInput } from '@/domain/analytics'
 import { useAffinityReport } from '@/hooks/useReports'
 import { PeriodLabel, ReportEmpty, ReportError, ReportLoading } from './ReportState'
 

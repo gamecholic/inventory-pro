@@ -4,7 +4,7 @@ Native Windows backend of the inventory-pro web application, written in
 [Blood](https://blood-lang.org) 0.0.23. It ships in `Inventory Pro.exe` (~8.5 MB
 release build, no Node/Bun/Electron runtime on the shop PC), serves the built
 renderer from `web/` and implements the complete `/api` contract of
-`src/shared/api.ts` (75 channels) on its SQLite file/schema.
+`src/renderer/domain/api.ts` (75 channels) on its SQLite file/schema.
 
 The shop PC only needs this exe plus Chrome/Edge (or any browser). The app runs
 as a local HTTP server on `127.0.0.1:5178` (tries 5178–5188; `PORT` overrides

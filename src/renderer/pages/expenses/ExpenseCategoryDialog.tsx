@@ -13,7 +13,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { expenseCategoryInput, type ExpenseCategoryInput, type ExpenseCategoryRow } from '@shared/expenses'
+import { expenseCategoryInput, type ExpenseCategoryInput, type ExpenseCategoryRow } from '@/domain/expenses'
 import { useCreateExpenseCategory, useUpdateExpenseCategory } from '@/hooks/useExpenses'
 
 /** Features §7.3 — shared add/edit category form. */

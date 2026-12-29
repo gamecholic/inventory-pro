@@ -19,8 +19,8 @@ import {
   TableHeader,
   TableRow
 } from '@/components/ui/table'
-import { formatMoney, round2 } from '@shared/money'
-import type { RangeInput } from '@shared/analytics'
+import { formatMoney, round2 } from '@/domain/money'
+import type { RangeInput } from '@/domain/analytics'
 import { useLowMarginReport } from '@/hooks/useReports'
 import { useSettings } from '@/hooks/useSettings'
 import { PeriodLabel, ReportEmpty, ReportError, ReportLoading } from './ReportState'

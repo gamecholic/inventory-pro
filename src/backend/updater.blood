@@ -301,7 +301,7 @@ fn updater_sha256_hex(data: [u8]) -> str {
     out
 }
 
-/// Port of parseChecksum from src/shared/updater.ts.
+/// Port of parseChecksum from src/renderer/domain/updater.ts.
 pub fn parse_checksum(listing: str, file_name: str) -> Option<str> {
     let target = updater_lower(file_name)
     let lines = updater_split_lines(listing)

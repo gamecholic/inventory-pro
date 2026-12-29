@@ -74,7 +74,7 @@ export interface DbInfo {
 export type Invoke = <T>(channel: Channel, payload?: unknown) => Promise<T>
 
 /**
- * The renderer-facing API. Channel names come from `shared/api.ts`; argument
+ * The renderer-facing API. Channel names come from `@/domain/api.ts`; argument
  * shaping (e.g. `update(id, input)` -> `{ ...input, id }`) lives here so both
  * transports send identical payloads.
  */

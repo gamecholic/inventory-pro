@@ -13,7 +13,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { categoryInput, type CategoryInput, type CategoryRow } from '@shared/products'
+import { categoryInput, type CategoryInput, type CategoryRow } from '@/domain/products'
 import { useCreateCategory, useUpdateCategory } from '@/hooks/useCatalog'
 
 /** Create/edit dialog (features §4.5). */

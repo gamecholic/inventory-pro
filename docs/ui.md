@@ -14,7 +14,7 @@ Exception: fixed hues that must not follow the theme: POS payment buttons (cash 
 - Charts reference `var(--chart-N)` / `var(--color-KEY)` only, never hex.
 
 ## 3. Forms
-React Hook Form + `@hookform/resolvers/zod` + shadcn `Input/Select/Dialog/Table` controls; toasts via `sonner`. One Zod schema per form in `shared/*.ts`, shared by renderer validation and server API validation. Product (§4.1), stock adjust (§5.2), expense (§7.2), settings (§9) all follow this. Card action rows go in `CardFooter`, never loose in content.
+React Hook Form + `@hookform/resolvers/zod` + shadcn `Input/Select/Dialog/Table` controls; toasts via `sonner`. One Zod schema per form in `src/renderer/domain/*.ts`, shared by renderer validation and server API validation. Product (§4.1), stock adjust (§5.2), expense (§7.2), settings (§9) all follow this. Card action rows go in `CardFooter`, never loose in content.
 
 ## 4. Charts
 Recharts v3 via shadcn `chart` block only: `ChartContainer`, `ChartTooltipContent`, `ChartLegendContent`, `ChartConfig`. Used by the dashboard panels and the reports that chart data (§8): bars, grouped bars, dual-axis, doughnut/pie, pie/bar toggle where offered, composed bar+line (basket size).
@@ -27,10 +27,10 @@ directly inside hook arguments: the changing timestamp creates a new query key,
 which can cause repeated refetches and make charts or reports appear sluggish.
 
 ## 5. i18n / money / dates
-react-i18next (Vite-safe; next-intl is Next-only), EN/TR dictionaries in `renderer/i18n/{en,tr}.ts`, instant switch in Settings. Money via `shared/money.formatMoney()` (pinned `$ € £ ₺` per §1.3, never raw Intl currency); display dates format ISO → store format in renderer only (`shared/dates.formatISO()`). Filters/pickers send ISO8601 UTC to the API — never formatted strings. `normalizeTR()` (ğ→g ş→s ç→c ö→o ü→u ı/İ→i) wraps every product search (§3.1, §4.3, §5.1).
+react-i18next (Vite-safe; next-intl is Next-only), EN/TR dictionaries in `renderer/i18n/{en,tr}.ts`, instant switch in Settings. Money via `@/domain/money.formatMoney()` (pinned `$ € £ ₺` per §1.3, never raw Intl currency); display dates format ISO → store format in renderer only (`@/domain/dates.formatISO()`). Filters/pickers send ISO8601 UTC to the API — never formatted strings. `normalizeTR()` (ğ→g ş→s ç→c ö→o ü→u ı/İ→i) wraps every product search (§3.1, §4.3, §5.1).
 
 ## 6. Lists
 Loading / error+Retry / empty states per §1.7 using shadcn `Skeleton` plus the page's existing alert/empty markup. Confirm dialogs for delete/archive/restore/reset/import via shadcn `AlertDialog`.
 
 ## 7. Date-range filtering (standard)
-`components/date-range-picker.tsx` is the single date-range control for Sales (§6.2), Expenses (§7.4) and Reports (§8); the Dashboard uses its own period select. Pattern: trigger button (range in store date format) → popover with two independent calendars (left = start month, right = end month, month/year dropdowns, app-language locale) + preset chips below (today/week/month/year/last-month/last-year/last-5-years, translated). Selection commits immediately (all three pages apply the range on selection, no Apply step), converting to ISO day-bounds at the edge. Preset math lives in `shared/dates.presetRange()` (unit-tested). Visual reference (external, not in this repo): the master app's picker (`inventory-pro-master/.../SalesHistory.jsx`).
+`components/date-range-picker.tsx` is the single date-range control for Sales (§6.2), Expenses (§7.4) and Reports (§8); the Dashboard uses its own period select. Pattern: trigger button (range in store date format) → popover with two independent calendars (left = start month, right = end month, month/year dropdowns, app-language locale) + preset chips below (today/week/month/year/last-month/last-year/last-5-years, translated). Selection commits immediately (all three pages apply the range on selection, no Apply step), converting to ISO day-bounds at the edge. Preset math lives in `@/domain/dates.presetRange()` (unit-tested). Visual reference (external, not in this repo): the master app's picker (`inventory-pro-master/.../SalesHistory.jsx`).

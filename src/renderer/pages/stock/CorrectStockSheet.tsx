@@ -11,10 +11,10 @@ import {
   SheetHeader,
   SheetTitle
 } from '@/components/ui/sheet'
-import { formatMoney } from '@shared/money'
-import { computeAdjustment } from '@shared/stock'
-import { unitShort } from '@shared/units'
-import type { ProductRow } from '@shared/products'
+import { formatMoney } from '@/domain/money'
+import { computeAdjustment } from '@/domain/stock'
+import { unitShort } from '@/domain/units'
+import type { ProductRow } from '@/domain/products'
 import { useAdjustStock } from '@/hooks/useStock'
 import { useSettings } from '@/hooks/useSettings'
 

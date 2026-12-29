@@ -14,7 +14,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { businessSettings, defaultSettings } from '@shared/settings'
+import { businessSettings, defaultSettings } from '@/domain/settings'
 import { useSettings, useUpdateSettings } from '@/hooks/useSettings'
 
 /** Features §9.2 — business identity shown on sale details and receipts. */

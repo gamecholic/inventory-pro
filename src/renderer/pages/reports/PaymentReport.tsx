@@ -17,8 +17,8 @@ import {
   ChartTooltipContent,
   type ChartConfig
 } from '@/components/ui/chart'
-import { chartPieMoneyFormatter, formatMoney, round2 } from '@shared/money'
-import type { RangeInput } from '@shared/analytics'
+import { chartPieMoneyFormatter, formatMoney, round2 } from '@/domain/money'
+import type { RangeInput } from '@/domain/analytics'
 import { useCardFeeReport, usePaymentReport } from '@/hooks/useReports'
 import { useSettings } from '@/hooks/useSettings'
 import { PeriodLabel, ReportEmpty, ReportError, ReportLoading } from './ReportState'

@@ -183,6 +183,23 @@ fn record_last_backup(mut db: bsqlite.Database, ts_ns: i64) needs { std.sys.Fs, 
     }
 }
 
+fn open_scheduled_database(path: str) -> bsqlite.Database needs { std.sys.Fs, Win } fails { bsqlite.Error } {
+    let attempt: u32 = 0u32
+    while attempt < 25u32 {
+        let db = open_database(path.clone()) catch {
+            bsqlite.Error.Busy => {
+                if attempt >= 24u32 { fail bsqlite.Error.Busy }
+                attempt += 1u32
+                win_sleep(200u32)
+                continue
+            }
+            e => fail e
+        }
+        return db
+    }
+    fail bsqlite.Error.Busy
+}
+
 pub fn write_quick_backup(mut db: bsqlite.Database, ts_ns: i64, offset_s: i64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { ApiError } {
     let dir = backup_dir(mut db)?
     let file_name = scheduled_file_name(ts_ns, offset_s)
@@ -215,7 +232,7 @@ pub fn write_quick_backup(mut db: bsqlite.Database, ts_ns: i64, offset_s: i64) -
 /// Writes the hourly scheduled backup if enabled. Returns an error message
 /// for the SSE toast on failure, or `.None` on success/disabled.
 pub fn run_scheduled_backup(db_path: str, ts_ns: i64, offset_s: i64) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Win } {
-    let db = open_database(db_path) catch {
+    let db = open_scheduled_database(db_path) catch {
         e => return .Some(bsqlite.error_text(e))
     }
     defer bsqlite.Database.close(move db)

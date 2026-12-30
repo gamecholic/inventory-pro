@@ -182,13 +182,13 @@ pub fn handle_products_list(mut db: bsqlite.Database, move payload: Option<std.j
 
     let sql = "${base_sql} ORDER BY p.name"
     let rows = db.query_params(sql, params.view_of()) catch { e => fail err_500(bsqlite.error_text(e)) }
-    let matched: Vec<str> = []
+    let matched: Vec<u64> = []
     for i in 0..rows.len() {
         let name = normalize_tr(rs_str(rows, i, 1))
         let barcode = normalize_tr(rs_str(rows, i, 2))
         let desc = normalize_tr(rs_str(rows, i, 11))
         if name.contains(q) || barcode.contains(q) || desc.contains(q) {
-            matched.push(product_row_json(rows, i))
+            matched.push(i)
         }
     }
     let total = matched.len().to_i64()
@@ -200,7 +200,7 @@ pub fn handle_products_list(mut db: bsqlite.Database, move payload: Option<std.j
     let idx = start
     while idx < end {
         if idx > start { out.push(",") }
-        out.push(matched[idx.to_u64()])
+        out.push(product_row_json(rows, matched[idx.to_u64()]))
         idx += 1
     }
     out.push("],\"total\":")
@@ -340,19 +340,44 @@ pub fn handle_sales_list(mut db: bsqlite.Database, move payload: Option<std.json
         params.push(bsqlite.OwnedVal.text("%${lower_ascii(trimmed_search)}%"))
     }
 
-    let count_sql = "SELECT COUNT(*) FROM sales s WHERE ${conds}"
+    let count_sql = "SELECT COUNT(*) FROM sales s INDEXED BY sales_created_at_idx WHERE ${conds}"
     let crow = db.query_params(count_sql, params.view_of()) catch { e => fail err_500(bsqlite.error_text(e)) }
     let total = if crow.len() > 0 { rs_i64(crow, 0, 0, 0) } else { 0 }
     let total_pages = if total <= 0 { 1 } else { (total + 9) / 10 }
     let page = if page_req < total_pages { page_req } else { total_pages }
     let offset = (page - 1) * 10
-    let sql = "SELECT s.id, s.receipt_no, s.created_at, s.total, s.payment_method, s.status, COUNT(si.id) FROM sales s LEFT JOIN sale_items si ON si.sale_id = s.id WHERE ${conds} GROUP BY s.id ORDER BY s.created_at DESC LIMIT 10 OFFSET ${offset}"
+    let sql = "SELECT s.id, s.receipt_no, s.created_at, s.total, s.payment_method, s.status FROM sales s INDEXED BY sales_created_at_idx WHERE ${conds} ORDER BY s.created_at DESC LIMIT 10 OFFSET ${offset}"
     let rows = db.query_params(sql, params.view_of()) catch { e => fail err_500(bsqlite.error_text(e)) }
+    let count_ids: Vec<i64> = []
+    let item_counts: Vec<i64> = []
+    if rows.len() > 0 {
+        let id_sql = "SELECT sale_id, COUNT(*) FROM sale_items WHERE sale_id IN ("
+        let id_params: Vec<bsqlite.OwnedVal> = []
+        for i in 0..rows.len() {
+            if i > 0 { id_sql.push(",") }
+            id_sql.push("?")
+            id_params.push(bsqlite.OwnedVal.Int(rs_i64(rows, i, 0, 0)))
+        }
+        id_sql.push(") GROUP BY sale_id")
+        let crows = db.query_params(id_sql, id_params.view_of()) catch { e => fail err_500(bsqlite.error_text(e)) }
+        for i in 0..crows.len() {
+            count_ids.push(rs_i64(crows, i, 0, 0))
+            item_counts.push(rs_i64(crows, i, 1, 0))
+        }
+    }
     let out = "{\"items\":["
     for i in 0..rows.len() {
         if i > 0 { out.push(",") }
+        let sid = rs_i64(rows, i, 0, 0)
+        let item_count: i64 = 0
+        for j in 0..count_ids.len() {
+            if count_ids[j] == sid {
+                item_count = item_counts[j]
+                break
+            }
+        }
         let o = "{\"id\":"
-        push_json_int(mut o, rs_i64(rows, i, 0, 0))
+        push_json_int(mut o, sid)
         o.push(",\"receiptNo\":")
         o.push(json_str(rs_str(rows, i, 1)))
         o.push(",\"createdAt\":")
@@ -364,7 +389,7 @@ pub fn handle_sales_list(mut db: bsqlite.Database, move payload: Option<std.json
         o.push(",\"status\":")
         o.push(json_str(rs_str(rows, i, 5)))
         o.push(",\"itemCount\":")
-        push_json_int(mut o, rs_i64(rows, i, 6, 0))
+        push_json_int(mut o, item_count)
         o.push("}")
         out.push(o)
     }
@@ -749,21 +774,14 @@ pub fn handle_analytics_financial(mut db: bsqlite.Database, move payload: Option
     let to = match field_of(obj, "to") { .Some(v) => v_iso_datetime(v)?, .None => fail err_400("Required") }
 
     let rp: [bsqlite.OwnedVal; 2] = [bsqlite.OwnedVal.text(from), bsqlite.OwnedVal.text(to)]
-    let rows = db.query_params("SELECT total, discount, payment_method, cash_amount FROM sales WHERE created_at >= ? AND created_at <= ? AND status = 'completed'", rp) catch {
+    let rows = db.query_params(
+        "SELECT COALESCE(SUM(total), 0), COALESCE(SUM(CASE WHEN payment_method = 'cash' THEN total WHEN payment_method = 'split' THEN COALESCE(cash_amount, 0) ELSE 0 END), 0) FROM sales INDEXED BY sales_status_created_idx WHERE created_at >= ? AND created_at <= ? AND status = 'completed'",
+        rp
+    ) catch {
         e => fail err_500(bsqlite.error_text(e))
     }
-    let raw_revenue = 0.0
-    let raw_cash = 0.0
-    for i in 0..rows.len() {
-        let tot = rs_f64(rows, i, 0, 0.0)
-        raw_revenue += tot
-        let method = rs_str(rows, i, 2)
-        if method == "cash" {
-            raw_cash += tot
-        } else if method == "split" {
-            raw_cash += rs_f64(rows, i, 3, 0.0)
-        }
-    }
+    let raw_revenue = if rows.len() > 0 { rs_f64(rows, 0, 0, 0.0) } else { 0.0 }
+    let raw_cash = if rows.len() > 0 { rs_f64(rows, 0, 1, 0.0) } else { 0.0 }
     let revenue = round2(raw_revenue)
     let crows = db.query_params("SELECT COALESCE(SUM(si.qty * si.unit_cost), 0) FROM sale_items si INNER JOIN sales s ON si.sale_id = s.id WHERE s.created_at >= ? AND s.created_at <= ? AND s.status = 'completed'", rp) catch {
         e => fail err_500(bsqlite.error_text(e))
@@ -817,32 +835,60 @@ pub fn handle_analytics_top_products(mut db: bsqlite.Database, move payload: Opt
     let rp: [bsqlite.OwnedVal; 2] = [bsqlite.OwnedVal.text(from), bsqlite.OwnedVal.text(to)]
     let sql = "SELECT si.product_id, si.product_name, SUM(si.qty), SUM(si.line_total), SUM(si.qty * si.unit_cost) FROM sale_items si INNER JOIN sales s ON si.sale_id = s.id WHERE s.created_at >= ? AND s.created_at <= ? AND s.status = 'completed' GROUP BY si.product_id, si.product_name"
     let rows = db.query_params(sql, rp) catch { e => fail err_500(bsqlite.error_text(e)) }
-    let entries: Vec<SortEntry> = []
+    let keys: Vec<f64> = []
     for i in 0..rows.len() {
-        let pid = rs_opt_i64(rows, i, 0)
-        let name = rs_str(rows, i, 1)
         let qty = rs_f64(rows, i, 2, 0.0)
         let revenue = round2(rs_f64(rows, i, 3, 0.0))
         let cost = rs_f64(rows, i, 4, 0.0)
         let profit = round2(revenue - cost)
-        let margin = margin_of(profit, revenue)
-        let o = "{\"productId\":"
-        push_json_opt_i64(mut o, pid)
-        o.push(",\"name\":")
-        o.push(json_str(name))
-        o.push(",\"quantity\":")
-        push_json_f64(mut o, qty)
-        o.push(",\"revenue\":")
-        push_json_f64(mut o, revenue)
-        o.push(",\"profit\":")
-        push_json_f64(mut o, profit)
-        o.push(",\"margin\":")
-        push_json_f64(mut o, margin)
-        o.push("}")
         let key = if sort == "quantity" { qty } else if sort == "profit" { profit } else { revenue }
-        entries.push(SortEntry { key, json: o })
+        keys.push(key)
     }
-    sorted_json_desc(entries, limit.to_u64())
+    let n = keys.len()
+    let used: Vec<bool> = []
+    for _i in 0..n { used.push(false) }
+    let out = "["
+    let take = if limit.to_u64() < n { limit.to_u64() } else { n }
+    for k in 0..take {
+        let best: i64 = -1
+        let best_key: f64 = 0.0
+        for i in 0..n {
+            if !used[i] {
+                if best < 0 || keys[i] > best_key {
+                    best = i.to_i64()
+                    best_key = keys[i]
+                }
+            }
+        }
+        if best >= 0 {
+            let bi = best.to_u64()
+            used[bi] = true
+            if k > 0 { out.push(",") }
+            let pid = rs_opt_i64(rows, bi, 0)
+            let name = rs_str(rows, bi, 1)
+            let qty = rs_f64(rows, bi, 2, 0.0)
+            let revenue = round2(rs_f64(rows, bi, 3, 0.0))
+            let cost = rs_f64(rows, bi, 4, 0.0)
+            let profit = round2(revenue - cost)
+            let margin = margin_of(profit, revenue)
+            let o = "{\"productId\":"
+            push_json_opt_i64(mut o, pid)
+            o.push(",\"name\":")
+            o.push(json_str(name))
+            o.push(",\"quantity\":")
+            push_json_f64(mut o, qty)
+            o.push(",\"revenue\":")
+            push_json_f64(mut o, revenue)
+            o.push(",\"profit\":")
+            push_json_f64(mut o, profit)
+            o.push(",\"margin\":")
+            push_json_f64(mut o, margin)
+            o.push("}")
+            out.push(o)
+        }
+    }
+    out.push("]")
+    out
 }
 
 // ---------------- analytics:payment ----------------
@@ -852,7 +898,7 @@ pub fn handle_analytics_payment(mut db: bsqlite.Database, move payload: Option<s
     let from = match field_of(obj, "from") { .Some(v) => v_iso_datetime(v)?, .None => fail err_400("Required") }
     let to = match field_of(obj, "to") { .Some(v) => v_iso_datetime(v)?, .None => fail err_400("Required") }
     let rp: [bsqlite.OwnedVal; 2] = [bsqlite.OwnedVal.text(from), bsqlite.OwnedVal.text(to)]
-    let sql = "SELECT payment_method, SUM(total) FROM sales WHERE created_at >= ? AND created_at <= ? AND status = 'completed' GROUP BY payment_method"
+    let sql = "SELECT payment_method, SUM(total) FROM sales INDEXED BY sales_status_created_idx WHERE created_at >= ? AND created_at <= ? AND status = 'completed' GROUP BY payment_method"
     let rows = db.query_params(sql, rp) catch { e => fail err_500(bsqlite.error_text(e)) }
     let total = 0.0
     for i in 0..rows.len() {
@@ -933,7 +979,7 @@ pub fn handle_analytics_revenue_trend(mut db: bsqlite.Database, move payload: Op
         let from = to_iso_ms(start_ns)
         let to = to_iso_ms(end_ns)
         let rp: [bsqlite.OwnedVal; 2] = [bsqlite.OwnedVal.text(from), bsqlite.OwnedVal.text(to)]
-        let rrows = db.query_params("SELECT COALESCE(SUM(total), 0) FROM sales WHERE created_at >= ? AND created_at <= ? AND status = 'completed'", rp) catch {
+        let rrows = db.query_params("SELECT COALESCE(SUM(total), 0) FROM sales INDEXED BY sales_status_created_idx WHERE created_at >= ? AND created_at <= ? AND status = 'completed'", rp) catch {
             e => fail err_500(bsqlite.error_text(e))
         }
         let raw_revenue = if rrows.len() > 0 { rs_f64(rrows, 0, 0, 0.0) } else { 0.0 }
@@ -963,7 +1009,7 @@ pub fn handle_analytics_inventory_overview(mut db: bsqlite.Database) -> str need
     let midnight_ns = local_today_start_ns(now, zone)
     let midnight_iso = to_iso_ms(midnight_ns)
     let tp: [bsqlite.OwnedVal; 1] = [bsqlite.OwnedVal.text(midnight_iso)]
-    let trows = db.query_params("SELECT COALESCE(SUM(total), 0) FROM sales WHERE created_at >= ? AND status = 'completed'", tp) catch {
+    let trows = db.query_params("SELECT COALESCE(SUM(total), 0) FROM sales INDEXED BY sales_status_created_idx WHERE created_at >= ? AND status = 'completed'", tp) catch {
         e => fail err_500(bsqlite.error_text(e))
     }
     let today_raw = if trows.len() > 0 { rs_f64(trows, 0, 0, 0.0) } else { 0.0 }

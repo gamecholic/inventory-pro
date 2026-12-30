@@ -4,13 +4,13 @@ Package {
     entry: "inventory_blood_backend.main"
     caps: [.Clock, .Fs, .Net, .Env, .Stdio, .Process, .Random, .Scheduler]
     deps: [
-        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
     ffi: .Some { value: Ffi {
         symbols: ["wn_*"]

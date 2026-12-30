@@ -61,7 +61,7 @@ const bloodCandidates = [
 const blood = bloodCandidates.find((p) => existsSync(p)) ?? which('blood')
 if (!blood) {
   throw new Error(
-    'Blood toolchain not found. Install Blood 0.0.23 (https://blood-lang.org) or set BLOOD_BIN to blood.exe.'
+    'Blood toolchain not found. Install Blood 0.0.28 (https://blood-lang.org) or set BLOOD_BIN to blood.exe.'
   )
 }
 const buildEnv: Record<string, string | undefined> = { ...process.env }

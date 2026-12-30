@@ -4,7 +4,7 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
 
 ## 1. Stack
 
-- [DECIDED] Shell: standalone Blood 0.0.23 native Windows server in
+- [DECIDED] Shell: standalone Blood 0.0.28 native Windows server in
   `src/backend/`. `scripts/build-app.ts` builds the renderer, compiles
   `src/backend/main.blood` with `blood build --release` into the windowless
   `Inventory Pro.exe` (PE subsystem switched to GUI in the build script; ~8 MB,
@@ -27,7 +27,7 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
   old port when it can (20 s wait) and opens no second tab; otherwise it takes
   a new port and opens one. The previous exe is kept as `<exe>.old` for
   rollback until the next launch deletes it. Releases are cut by
-  `.github/workflows/release.yml` (verify:fast, Blood 0.0.23 + LLVM install,
+  `.github/workflows/release.yml` (verify:fast, Blood 0.0.28 + LLVM install,
   version bump, installer, checksums, tag + Release assets). `scripts/build-app.ts`
   bakes `package.json`'s version into `src/backend/version.blood`; the release
   workflow then runs `npm run api:openapi` so the shipped backend, health/version

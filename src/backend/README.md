@@ -1,7 +1,7 @@
 # inventory-pro — Blood backend
 
 Native Windows backend of the inventory-pro web application, written in
-[Blood](https://blood-lang.org) 0.0.23. It ships in `Inventory Pro.exe` (~8.5 MB
+[Blood](https://blood-lang.org) 0.0.28. It ships in `Inventory Pro.exe` (~8.5 MB
 release build, no Node/Bun/Electron runtime on the shop PC), serves the built
 renderer from `web/` and implements the complete `/api` contract of
 `src/renderer/domain/api.ts` (75 channels) on its SQLite file/schema.
@@ -39,7 +39,7 @@ opens a new tab in the user's browser.
 | `legacy.blood` | Old-app Excel workbook → current backup contract mapping |
 | `updater.blood` | GitHub Releases check/download/SHA-256 checksum/installer spawn (`Updater` service) |
 | `*_tests.blood` | `blood test` suites: handlers, static path rules, math/validators, updater checksum, JSON/Excel round-trips, legacy mapping |
-| `package.blood`, `package.lock` | Blood manifest/dependency lock (`bsqlite`, `http`) |
+| `package.blood`, `package.lock` | Blood manifest/dependency lock (`bsqlite`, `http`, `tls`) |
 
 ## HTTP contract
 
@@ -100,7 +100,7 @@ Order used by `resolve_db_path()`:
 
 ## Build, run and verify
 
-Requires Blood 0.0.23 and, on Windows, LLVM's `clang` on `PATH` (e.g.
+Requires Blood 0.0.28 and, on Windows, LLVM's `clang` on `PATH` (e.g.
 `C:\Program Files\LLVM\bin`). `npm run app:build` at the repo root builds the
 renderer, runs `blood pkg fetch` to populate/verify the locked official Blood
 packages, compiles this backend to `dist/app/Inventory Pro.exe`, patches the PE

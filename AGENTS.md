@@ -11,6 +11,7 @@ Keep this file tight: only rules no check can enforce. Everything checkable live
 ## Workflow
 Use `package.json` scripts. `npm run verify:fast` while iterating; `npm run verify` before declaring done. Never claim success on a red suite.
 
+- `npm run verify:fast` gates the backend too (runs `blood check` + `blood test` in `src/backend`). Never claim success on a red suite.
 - Smallest diff per the spec; one concern per commit; feature branch + PR; never push `--no-verify`.
 - Install packages with `npm i -S/-D` or `npx shadcn@latest add`; never hand-write versions.
 - Schema change: update `src/backend/db.blood` (`CREATE TABLE/INDEX IF NOT EXISTS`), keep existing DBs opening, prove `blood check` + `blood test`.

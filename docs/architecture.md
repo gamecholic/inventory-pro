@@ -80,7 +80,11 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
   Suppliers, Products, Sales, SaleItems, ExpenseCategories, Expenses,
   StockAdjustments), features §9.4; hourly scheduled Excel via the server
   ticker (`src/backend/app_server.blood` `AppTicker` + `backup_status.blood`,
-  features §1.8); sidebar quick backup (§1.9); Windows-shell sync badge reader
+  features §1.8) on the process-wide shared connection (`src/backend/db_pool.blood`
+  `DbPool`: one bsqlite connection reused by request handlers, the ticker and
+  `/api/network-info` — on Windows a bsqlite connection owns the database file
+  exclusively, so a second connection beside the live one fails with Busy
+  forever); sidebar quick backup (§1.9); Windows-shell sync badge reader
   (`backup_status.blood`). Import replaces data after confirm + reload. The
   old-app Excel import (`src/backend/legacy.blood`) maps legacy
   sheets/columns onto the same backup contract, then reuses `replaceAll()`.
@@ -112,7 +116,7 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
 ## 2. Layout
 
 ```
-src/backend/{main,boot,runtime,app_server,web,win_native.c,win.blood,
+src/backend/{main,boot,runtime,db_pool,app_server,web,win_native.c,win.blood,
          handlers*,handlers_catalog,handlers_expenses,handlers_analytics_*,
          handlers_lifecycle,settings,db,util,backup,backup_status,zip,excel,
          legacy,updater,openapi,openapi_schemas,version}.blood|.c

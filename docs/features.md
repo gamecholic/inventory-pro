@@ -113,8 +113,7 @@ Global behaviors apply across pages and are described first.
   Previous days' files are kept.
 - Successful backups are silent. Settings > Database shows the last backup
   time (store date format + time). Failed backups show an error toast with
-  the reason. Transient database locks are retried briefly before a failure is
-  reported.
+  the reason.
 - When the option is disabled (the default), no automatic backups are written
   and the app closes directly with no prompt.
 

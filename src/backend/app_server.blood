@@ -11,7 +11,7 @@ const NETWORK_INFO_LAST: u32 = 118u32
 const STATIC_ROOT_ROUTE: u32 = 200u32
 const STATIC_CATCH_ALL_FIRST: u32 = 201u32
 
-struct ApiReply {
+pub struct ApiReply {
     pub status: u16
     pub content_type: str
     pub body: str
@@ -138,36 +138,11 @@ fn add_static_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(http.Method.Query, "/*path", 209u32)?
 }
 
-fn close_db_holder(move holder: std.sync.Shared<std.sync.Mutex<Option<bsqlite.Database>>>) needs { std.sys.Fs } {
-    std.sync.Shared.release_mutex_with<Option<bsqlite.Database>>(move holder, |move st: Option<bsqlite.Database>| {
-        match move st {
-            .Some(db) => bsqlite.Database.close(move db)
-            .None => {}
-        }
-    })
-}
-
-fn read_network_access(path: str) -> bool needs { std.sys.Fs } {
-    let db = open_database(path.clone()) catch {
-        e => return false
-    }
-    let st = read_settings_state(mut db) catch {
-        e => {
-            bsqlite.Database.close(move db)
-            return false
-        }
-    }
-    let flag = st.network_access
-    bsqlite.Database.close(move db)
-    flag
-}
-
-fn network_info_json() -> str needs { Runtime, Win, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+fn network_info_json() -> str needs { Runtime, DbPool, Win } {
     let port = Runtime.port()
     let host = Runtime.host()
     let lan_ip = win_lan_ip()
-    let db_path = resolve_db_path()
-    let network_access = read_network_access(db_path)
+    let network_access = DbPool.network_access()
     let out = "{\"lanIp\":"
     push_json_opt_str(mut out, lan_ip.clone())
     out.push(",\"port\":${port},\"host\":${json_str(host.clone())},\"networkAccess\":")
@@ -184,12 +159,9 @@ fn network_info_json() -> str needs { Runtime, Win, std.sys.Env, std.sys.Fs, std
 }
 
 priv layer InventoryApp: http.Exchange needs {
-    std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, Win, Runtime, Updater, http.Client, http.SseHub
+    std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, Win, Runtime, DbPool, Updater, http.Client, http.SseHub
 } {
-    let db_path: str = resolve_db_path()
     let web_root: str = resolve_web_root()
-    let holder: std.sync.Shared<std.sync.Mutex<Option<bsqlite.Database>>> = std.sync.Shared.new_mutex<Option<bsqlite.Database>>(.None)
-    defer close_db_holder(move holder)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         add_health_routes(mut b)?
@@ -222,26 +194,7 @@ priv layer InventoryApp: http.Exchange needs {
             }
             let channel = percent_decode(req.param(0u64) ?? "")
             let payload = parse_body_payload(req)
-            let reply: ApiReply = std.sync.Shared.with_mutex<Option<bsqlite.Database>, ApiReply>(holder, |mut st: Option<bsqlite.Database>| -> ApiReply {
-                match move st {
-                    .None => {
-                        let db = open_database(db_path.clone()) catch {
-                            e => {
-                                st = .None
-                                return ApiReply { status: 500u16, content_type: "text/plain; charset=utf-8", body: bsqlite.error_text(e) }
-                            }
-                        }
-                        let result = handle_channel(mut db, channel.clone(), move payload)
-                        st = .Some(move db)
-                        result
-                    }
-                    .Some(db) => {
-                        let result = handle_channel(mut db, channel.clone(), move payload)
-                        st = .Some(move db)
-                        result
-                    }
-                }
-            })
+            let reply: ApiReply = DbPool.run_channel(channel, payload)
             let ApiReply { status, content_type, body } = move reply
             return http.Outcome.Reply(make_response(status, move content_type, move body))
         }
@@ -270,7 +223,7 @@ fn local_hour_bucket(ts_ns: i64, offset_s: i64) -> i64 {
 }
 
 priv layer AppTicker: http.Ticker needs {
-    Runtime, Win, std.sys.Env, std.sys.Fs, std.sys.Clock
+    Runtime, DbPool, Win, std.sys.Env, std.sys.Fs, std.sys.Clock
 } {
     let st: std.sync.Mutex<TickState> = std.sync.Mutex.new<TickState>(TickState { last_hour: -1i64, opened: false })
 
@@ -306,8 +259,7 @@ priv layer AppTicker: http.Ticker needs {
             }
         })
         if due {
-            let db_path = resolve_db_path()
-            match run_scheduled_backup(db_path, ts, offset) {
+            match DbPool.scheduled_backup(ts, offset) {
                 .Some(msg) => {
                     launcher_log("scheduled-backup failed: ${msg}")
                     Runtime.publish_backup_event(msg)

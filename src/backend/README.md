@@ -19,6 +19,7 @@ opens a new tab in the user's browser.
 | `version.blood` | `APP_VERSION`, rewritten from `package.json` by `scripts/build-app.ts` and checked by `tests/api-contract.test.ts` |
 | `boot.blood` | Paths (`user_data_dir` with legacy `%APPDATA%` fallback, `resolve_web_root`), single-instance/health probe, relaunch, stop, firewall, browser open, `<exe>.old` cleanup |
 | `runtime.blood` | Shareable `Runtime` service: bound port/host and shutdown hook |
+| `db_pool.blood` | `DbPool` service: the one process-wide `bsqlite` connection shared by request handlers, the hourly scheduled backup and `/api/network-info` (on Windows a bsqlite connection owns the database file exclusively, so a second connection beside the live one fails with Busy forever) |
 | `app_server.blood` | `http.Exchange` routes: `POST /api/<channel>`, `GET /api/health`, `GET /api/network-info`, SSE `/api/backup-events`, static fallback, hourly ticker (`AppTicker`) |
 | `web.blood` | Static serving for GET/HEAD: content types, `.br`/`.gz` negotiation, cache headers, traversal rejection, SPA fallback |
 | `win.blood` + `win_native.c` | Native Win32 shim used through Blood FFI: file/folder dialogs, shell open, spawn with env, HKCU Run autostart, firewall/UAC, LAN IP, process kill, shell sync overlay |
@@ -96,6 +97,9 @@ Order used by `resolve_db_path()`:
 `open_database()` sets WAL, `synchronous=NORMAL`, `foreign_keys=ON`,
 `busy_timeout=5000`, 8000 KiB cache and applies the schema with
 `CREATE TABLE/INDEX IF NOT EXISTS` (`bsqlite` refuses `temp_store=MEMORY`).
+All database work runs on the single pooled connection (`db_pool.blood`);
+never open a second connection while the app is serving — at best it fails
+with `database is locked`.
 `launcher.log` stays in `%APPDATA%\Inventory Pro\launcher.log`.
 
 ## Build, run and verify

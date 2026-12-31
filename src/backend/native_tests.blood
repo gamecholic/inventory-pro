@@ -141,48 +141,9 @@ test "Excel backup round-trip restores data and settings" {
     }
 }
 
-fn hold_database_write(path: str, ready: std.sync.Atomic<u32>, hold_ns: u64) -> i32 needs { std.sys.Fs } {
-    let db = open_database(path) catch {
-        e => {
-            let _ = e
-            let _ = ready.store(2u32, std.sync.Ordering.Release)
-            return -1
-        }
-    }
-    let begun: bool = try {
-        let _ = db.exec("BEGIN IMMEDIATE")?
-        true
-    } catch {
-        e => {
-            let _ = e
-            false
-        }
-    }
-    if !begun {
-        let _ = ready.store(2u32, std.sync.Ordering.Release)
-        bsqlite.Database.close(move db)
-        return -2
-    }
-    let _ = ready.store(1u32, std.sync.Ordering.Release)
-    let wait = std.sync.WaitFlag.new()
-    let _ = wait.wait_timeout(hold_ns)
-    std.sync.WaitFlag.close(move wait)
-    let ended: bool = try {
-        let _ = db.exec("ROLLBACK")?
-        true
-    } catch {
-        e => {
-            let _ = e
-            false
-        }
-    }
-    bsqlite.Database.close(move db)
-    if ended { 0 } else { -3 }
-}
-
-test "scheduled backup retries after a transient database lock" {
-    provide { std.sys.Host, Win, std.tasks.PoolTasks } {
-        let tmp = std.r#test.TempDir.with_prefix("inventory-scheduled-lock-")?
+test "scheduled backup runs on the server's long-lived open connection" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("inventory-scheduled-pool-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let copy = std.r#test.TempDir.join(tmp, "inventory.db")?
         let _ = std.sys.Fs.copy_file(test_db_path(), copy)?
@@ -197,33 +158,29 @@ test "scheduled backup retries after a transient database lock" {
             upsert_setting_section(mut db, "general", general_section_json(st))?
         }
 
+        // The app serves requests and the hourly tick through one pooled
+        // connection, opened on the first request and kept open. On Windows a
+        // bsqlite connection owns the database file exclusively, so the
+        // scheduled backup must run on this connection, not open its own.
+        let db = open_database(copy.clone())?
+        defer bsqlite.Database.close(move db)
+        let st = read_settings_state(mut db)?
+        assert st.scheduled_backup
+
         let ts = now_ns()
         let offset = now_zone_offset_s()
-        let ready = std.sync.Atomic.new<u32>(0u32)
-        let result: Option<str> = .None
-        scope {
-            let task = fork { hold_database_write(copy.clone(), ready, 500_000_000u64) }
-            let wait = std.sync.WaitFlag.new()
-            for _ in 0..4000u64 {
-                if ready.load(std.sync.Ordering.Acquire) != 0u32 { break }
-                let _ = wait.wait_timeout(1_000_000u64)
+        match run_scheduled_backup(mut db, ts, offset) {
+            .Some(msg) => {
+                dbg(msg)
+                assert false
             }
-            std.sync.WaitFlag.close(move wait)
-            assert ready.load(std.sync.Ordering.Acquire) == 1u32
-            result = run_scheduled_backup(copy, ts, offset)
-            let worker = match std.tasks.Task.join(move task) {
-                .Ok(v) => v
-                .Err(_) => -4
-            }
-            assert worker == 0
-        }
-        match result {
-            .Some(_) => assert false
             .None => {}
         }
         let path = join_path(backup_dir, scheduled_file_name(ts, offset))
         let stat = std.sys.Fs.stat(path)?
         assert stat.len > 0u64
+        let after = read_settings_state(mut db)?
+        assert after.scheduled_backup_last_at.is_some()
     }
 }
 

@@ -1,0 +1,123 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  The one shared database connection for the whole process.
+//  Request handlers, the hourly scheduled backup and the
+//  network-info reader all run through it.
+//
+//  Why a pool: on Windows a bsqlite connection holds the
+//  database file exclusively while open (shared-memory WAL is
+//  unavailable there), so a second connection beside a live
+//  one fails with Busy forever. Opening a private connection —
+//  as the scheduled backup once did — can never work while the
+//  app is running; DB work must reuse this connection instead.
+// ============================================================
+
+pub service DbPool {
+    fn run_channel(channel: str, payload: Option<std.json.Value>) -> ApiReply
+    fn scheduled_backup(ts_ns: i64, offset_s: i64) -> Option<str>
+    fn network_access() -> bool
+}
+
+pub layer DbPool.Memory: DbPool needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Win, Runtime, Updater, http.Client
+} {
+    let holder: std.sync.Shared<std.sync.Mutex<Option<bsqlite.Database>>> = std.sync.Shared.new_mutex<Option<bsqlite.Database>>(.None)
+    defer close_db_pool(move holder)
+
+    fn run_channel(channel: str, payload: Option<std.json.Value>) -> ApiReply {
+        std.sync.Shared.with_mutex<Option<bsqlite.Database>, ApiReply>(holder, { mut st: Option<bsqlite.Database> =>
+            match move st {
+                .None => {
+                    let db = open_database(resolve_db_path()) catch {
+                        e => {
+                            st = .None
+                            return ApiReply { status: 500u16, content_type: "text/plain; charset=utf-8", body: bsqlite.error_text(e) }
+                        }
+                    }
+                    let result = handle_channel(mut db, channel.clone(), payload.clone())
+                    st = .Some(move db)
+                    result
+                }
+                .Some(db) => {
+                    let result = handle_channel(mut db, channel.clone(), payload.clone())
+                    st = .Some(move db)
+                    result
+                }
+            }
+        })
+    }
+
+    fn scheduled_backup(ts_ns: i64, offset_s: i64) -> Option<str> {
+        let reply: Result<Option<str>, bsqlite.Error> = std.sync.Shared.with_mutex<Option<bsqlite.Database>, Result<Option<str>, bsqlite.Error>>(holder, { mut st: Option<bsqlite.Database> =>
+            match move st {
+                .None => {
+                    let db = open_database(resolve_db_path()) catch {
+                        e => {
+                            st = .None
+                            return .Err(e)
+                        }
+                    }
+                    let result = run_scheduled_backup(mut db, ts_ns, offset_s)
+                    st = .Some(move db)
+                    .Ok(result)
+                }
+                .Some(db) => {
+                    let result = run_scheduled_backup(mut db, ts_ns, offset_s)
+                    st = .Some(move db)
+                    .Ok(result)
+                }
+            }
+        })
+        match reply {
+            .Ok(msg) => msg
+            .Err(e) => .Some(bsqlite.error_text(e))
+        }
+    }
+
+    fn network_access() -> bool {
+        let reply: Result<bool, bsqlite.Error> = std.sync.Shared.with_mutex<Option<bsqlite.Database>, Result<bool, bsqlite.Error>>(holder, { mut st: Option<bsqlite.Database> =>
+            match move st {
+                .None => {
+                    let db = open_database(resolve_db_path()) catch {
+                        e => {
+                            st = .None
+                            return .Err(e)
+                        }
+                    }
+                    let flag = read_network_access(mut db)
+                    st = .Some(move db)
+                    .Ok(flag)
+                }
+                .Some(db) => {
+                    let flag = read_network_access(mut db)
+                    st = .Some(move db)
+                    .Ok(flag)
+                }
+            }
+        })
+        match reply {
+            .Ok(flag) => flag
+            .Err(_) => false
+        }
+    }
+}
+
+fn read_network_access(mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    let st = read_settings_state(mut db) catch {
+        e => {
+            let _ = e
+            return false
+        }
+    }
+    st.network_access
+}
+
+fn close_db_pool(move holder: std.sync.Shared<std.sync.Mutex<Option<bsqlite.Database>>>) needs { std.sys.Fs } {
+    std.sync.Shared.release_mutex_with<Option<bsqlite.Database>>(move holder, { move st: Option<bsqlite.Database> =>
+        match move st {
+            .Some(db) => bsqlite.Database.close(move db)
+            .None => {}
+        }
+    })
+}

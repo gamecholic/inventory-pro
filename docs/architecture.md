@@ -4,7 +4,7 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
 
 ## 1. Stack
 
-- [DECIDED] Shell: standalone Blood 0.0.28 native Windows server in
+- [DECIDED] Shell: standalone Blood 0.0.30 native Windows server in
   `src/backend/`. `scripts/build-app.ts` builds the renderer, compiles
   `src/backend/main.blood` with `blood build --release` into the windowless
   `Inventory Pro.exe` (PE subsystem switched to GUI in the build script; ~8 MB,
@@ -27,7 +27,7 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
   old port when it can (20 s wait) and opens no second tab; otherwise it takes
   a new port and opens one. The previous exe is kept as `<exe>.old` for
   rollback until the next launch deletes it. Releases are cut by
-  `.github/workflows/release.yml` (verify:fast, Blood 0.0.28 + LLVM install,
+  `.github/workflows/release.yml` (verify:fast, Blood 0.0.30 + LLVM install,
   version bump, installer, checksums, tag + Release assets). `scripts/build-app.ts`
   bakes `package.json`'s version into `src/backend/version.blood`; the release
   workflow then runs `npm run api:openapi` so the shipped backend, health/version
@@ -41,11 +41,19 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
   installed by `renderer/lib/http-api.ts`, which POSTs `/api/<channel>`. i18n
   en/tr; theme by next-themes (class on `<html>`, choice in Settings > General).
 - [DECIDED] DB: SQLite file per shop, owned by the Blood backend. It uses
-  `bsqlite` (`src/backend/db.blood`), applies the schema with
-  `CREATE TABLE/INDEX IF NOT EXISTS` when a database is opened and sets WAL,
-  `synchronous=NORMAL`, 8000 KiB page cache, `busy_timeout=5000` and
-  `foreign_keys=ON` (`temp_store=MEMORY` is refused by bsqlite; mmap/journal
-  size pragmas are not set). There is no ORM or migration folder.
+  `bsqlite` (`src/backend/db.blood`), sets WAL, `synchronous=NORMAL`, 8000 KiB
+  page cache, `busy_timeout=5000` and `foreign_keys=ON` (`temp_store=MEMORY`
+  is refused by bsqlite; mmap/journal size pragmas are not set), then applies
+  pending SQL migrations from `src/backend/migrations/` (packaged beside the
+  exe) via `migrations.blood` before returning the connection. The layout is
+  Drizzle-style: `NNNN_tag.sql` + `meta/_journal.json`, statements split on
+  `--> statement-breakpoint`, each migration in one transaction, recorded by
+  hash + journal `when` in `__drizzle_migrations`. `0000`–`0008` are the
+  recovered Drizzle history; databases created by the earlier Blood
+  `CREATE TABLE/INDEX IF NOT EXISTS` bootstrap are baselined through that set
+  on first open, and old Drizzle-managed databases continue from their
+  recorded timestamps. There is no ORM; future schema changes are new SQL
+  migration files + journal entries.
   Sale completion = one transaction (insert sale + lines, decrement stock).
   Cost-averaging (§5.3) and all analytics are computed server-side.
 - [DECIDED] PWA: `renderer/public/manifest.webmanifest` + generated `web/sw.js`
@@ -118,13 +126,14 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
 ```
 src/backend/{main,boot,runtime,db_pool,app_server,web,win_native.c,win.blood,
          handlers*,handlers_catalog,handlers_expenses,handlers_analytics_*,
-         handlers_lifecycle,settings,db,util,backup,backup_status,zip,excel,
-         legacy,updater,openapi,openapi_schemas,version}.blood|.c
+         handlers_lifecycle,settings,db,migrations,util,backup,backup_status,
+         zip,excel,legacy,updater,openapi,openapi_schemas,version}.blood|.c
                                                   Blood native backend: HTTP/SSE
                                                   Exchange, Win32 shim, all
                                                   /api channels, backup/Excel,
                                                   updater, OpenAPI contract,
                                                   boot/lifecycle
+src/backend/migrations/                           SQL migrations + meta/_journal.json
 src/backend/*_tests.blood                       blood test suites
 openapi.yaml                                      generated API contract
 tests/*.test.ts                                   repo-contract checks (vitest)
@@ -305,9 +314,10 @@ Start-up order in `src/backend/main.blood`:
    loopback), retrying briefly if the draining old process still holds the
    settings database. Reconcile the Start-with-Windows Run entry with
    `general.autoStartOnLogin` (non-fatal).
-6. Open the SQLite database (same schema with `IF NOT EXISTS`; no runtime
-   migrations), start the Exchange HTTP server + SSE hub + ticker, which also
-   runs the hourly backup check.
+6. Open the SQLite database and apply pending SQL migrations from
+   `migrations/` (Drizzle-style journal, baselining pre-migration Blood DBs),
+   start the Exchange HTTP server + SSE hub + ticker, which also runs the
+   hourly backup check.
 7. Open a Chrome/Edge tab (skipped on a relaunch that reclaimed its port).
 
 Environment variables (development/testing; the installed app needs none):
@@ -317,6 +327,7 @@ Environment variables (development/testing; the installed app needs none):
 | `PORT` | unset | Explicit HTTP port to try first (range is `PORT`…`PORT+10`) |
 | `HOST` | from `networkAccess` | Override the bind address |
 | `INVENTORY_WEB_ROOT`, `WEB_ROOT` | `web/` beside the exe, else `out/web` | Renderer build to serve |
+| `INVENTORY_MIGRATIONS_DIR` | `migrations/` beside the exe / cwd | Override SQL migrations folder |
 | `INVENTORY_DATA_DIR` | `%LOCALAPPDATA%\Inventory Pro` (existing `%APPDATA%\Inventory Pro` reused) | DB and default backups |
 | `INVENTORY_UPDATE_API_URL` | GitHub `releases/latest` | Local updater mock |
 | `INVENTORY_NO_OPEN` | unset | `1` skips opening a browser (headless E2E) |

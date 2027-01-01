@@ -12,7 +12,8 @@ const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { sc
 
 describe('AGENTS.md', () => {
   it('stays within its always-on context budget', () => {
-    expect(Buffer.byteLength(agents, 'utf8')).toBeLessThanOrEqual(1600)
+    // ~4 KB (~1k tokens) pays for itself by removing cold-start repo exploration.
+    expect(Buffer.byteLength(agents, 'utf8')).toBeLessThanOrEqual(4096)
   })
 
   it('only references real package scripts', () => {

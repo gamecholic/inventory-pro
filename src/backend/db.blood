@@ -78,7 +78,7 @@ pub fn resolve_db_path() -> str needs { std.sys.Env, std.sys.Fs } {
     join_inventory_file(user_data_dir())
 }
 
-pub fn open_database(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+pub fn open_database(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Env } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw_trusted(path)?
     let pragmas = [
         "PRAGMA foreign_keys = ON",
@@ -95,35 +95,10 @@ pub fn open_database(path: str) -> bsqlite.Database needs { std.sys.Fs } fails {
             }
         }
     }
-    let schema = [
-        "CREATE TABLE IF NOT EXISTS `categories` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `name` text NOT NULL, `description` text, `created_at` text NOT NULL)",
-        "CREATE TABLE IF NOT EXISTS `suppliers` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `company_name` text NOT NULL, `contact_person` text, `phone` text, `email` text, `address` text, `created_at` text NOT NULL, `updated_at` text NOT NULL)",
-        "CREATE TABLE IF NOT EXISTS `expense_categories` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `name` text NOT NULL, `description` text, `created_at` text NOT NULL)",
-        "CREATE TABLE IF NOT EXISTS `expenses` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `date` text NOT NULL, `amount` real NOT NULL, `description` text NOT NULL, `category_id` integer, `payment_method` text DEFAULT 'cash' NOT NULL, `recipient` text, `reference` text, `notes` text, `created_at` text NOT NULL, `updated_at` text NOT NULL, FOREIGN KEY (`category_id`) REFERENCES `expense_categories`(`id`) ON UPDATE no action ON DELETE no action)",
-        "CREATE TABLE IF NOT EXISTS `sales` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `receipt_no` text NOT NULL, `created_at` text NOT NULL, `subtotal` real NOT NULL, `discount` real DEFAULT 0 NOT NULL, `total` real NOT NULL, `payment_method` text NOT NULL, `cash_amount` real, `card_amount` real, `change_amount` real DEFAULT 0 NOT NULL, `status` text DEFAULT 'completed' NOT NULL, `canceled_at` text)",
-        "CREATE TABLE IF NOT EXISTS `sale_items` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `sale_id` integer NOT NULL, `product_id` integer, `product_name` text NOT NULL, `unit` text NOT NULL, `qty` real NOT NULL, `unit_price` real NOT NULL, `line_total` real NOT NULL, `unit_cost` real DEFAULT 0 NOT NULL, FOREIGN KEY (`sale_id`) REFERENCES `sales`(`id`) ON UPDATE no action ON DELETE no action)",
-        "CREATE TABLE IF NOT EXISTS `stock_adjustments` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `product_id` integer, `qty_change` real NOT NULL, `type` text NOT NULL, `reason` text DEFAULT '' NOT NULL, `created_at` text NOT NULL, `cost_price` real, `selling_price` real)",
-        "CREATE TABLE IF NOT EXISTS `settings` (`key` text PRIMARY KEY NOT NULL, `value` text NOT NULL, `updated_at` text NOT NULL)",
-        "CREATE TABLE IF NOT EXISTS `products` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `name` text NOT NULL, `barcode` text, `category_id` integer, `unit` text DEFAULT 'pcs' NOT NULL, `selling_price` real DEFAULT 0 NOT NULL, `cost_price` real DEFAULT 0 NOT NULL, `stock_qty` real DEFAULT 0 NOT NULL, `min_stock` real DEFAULT 5 NOT NULL, `supplier_id` integer, `description` text, `archived_at` text, `created_at` text NOT NULL, `updated_at` text NOT NULL, FOREIGN KEY (`category_id`) REFERENCES `categories`(`id`) ON UPDATE no action ON DELETE no action)",
-        "CREATE UNIQUE INDEX IF NOT EXISTS `products_barcode_unique` ON `products` (`barcode`)",
-        "CREATE INDEX IF NOT EXISTS `products_category_idx` ON `products` (`category_id`)",
-        "CREATE INDEX IF NOT EXISTS `products_supplier_idx` ON `products` (`supplier_id`)",
-        "CREATE INDEX IF NOT EXISTS `products_archived_idx` ON `products` (`archived_at`)",
-        "CREATE UNIQUE INDEX IF NOT EXISTS `sales_receipt_no_unique` ON `sales` (`receipt_no`)",
-        "CREATE INDEX IF NOT EXISTS `sales_created_at_idx` ON `sales` (`created_at`)",
-        "CREATE INDEX IF NOT EXISTS `sales_status_created_idx` ON `sales` (`status`, `created_at`)",
-        "CREATE INDEX IF NOT EXISTS `sale_items_sale_id_idx` ON `sale_items` (`sale_id`)",
-        "CREATE INDEX IF NOT EXISTS `sale_items_product_idx` ON `sale_items` (`product_id`)",
-        "CREATE INDEX IF NOT EXISTS `stock_adjustments_product_idx` ON `stock_adjustments` (`product_id`)",
-        "CREATE INDEX IF NOT EXISTS `stock_adjustments_created_idx` ON `stock_adjustments` (`created_at`)",
-        "CREATE INDEX IF NOT EXISTS `expenses_date_idx` ON `expenses` (`date`)"
-    ]
-    for i in 0..schema.len() {
-        let _ = db.exec(schema[i]) catch {
-            e => {
-                bsqlite.Database.close(move db)
-                fail e
-            }
+    apply_migrations(mut db, resolve_migrations_dir()) catch {
+        e => {
+            bsqlite.Database.close(move db)
+            fail e
         }
     }
     db

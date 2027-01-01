@@ -1,7 +1,7 @@
 # inventory-pro — Blood backend
 
 Native Windows backend of the inventory-pro web application, written in
-[Blood](https://blood-lang.org) 0.0.28. It ships in `Inventory Pro.exe` (~8.5 MB
+[Blood](https://blood-lang.org) 0.0.30. It ships in `Inventory Pro.exe` (~8.5 MB
 release build, no Node/Bun/Electron runtime on the shop PC), serves the built
 renderer from `web/` and implements the complete `/api` contract of
 `src/renderer/domain/api.ts` (75 channels) on its SQLite file/schema.
@@ -23,7 +23,9 @@ opens a new tab in the user's browser.
 | `app_server.blood` | `http.Exchange` routes: `POST /api/<channel>`, `GET /api/health`, `GET /api/network-info`, SSE `/api/backup-events`, static fallback, hourly ticker (`AppTicker`) |
 | `web.blood` | Static serving for GET/HEAD: content types, `.br`/`.gz` negotiation, cache headers, traversal rejection, SPA fallback |
 | `win.blood` + `win_native.c` | Native Win32 shim used through Blood FFI: file/folder dialogs, shell open, spawn with env, HKCU Run autostart, firewall/UAC, LAN IP, process kill, shell sync overlay |
-| `db.blood` | DB path resolution (`INVENTORY_DATA_DIR`, `db-location.json`, `%LOCALAPPDATA%`/legacy `%APPDATA%`), `bsqlite` setup, schema `CREATE TABLE/INDEX IF NOT EXISTS`, row helpers |
+| `db.blood` | DB path resolution (`INVENTORY_DATA_DIR`, `db-location.json`, `%LOCALAPPDATA%`/legacy `%APPDATA%`), `bsqlite` setup, opens DB through migrations, row helpers |
+| `migrations.blood` | Drizzle-style SQL migration runner: resolves `migrations/`, reads `meta/_journal.json`, splits on `--> statement-breakpoint`, applies pending files in transactions and records them in `__drizzle_migrations` |
+| `migrations/` | Ordered `NNNN_tag.sql` history (`0000`–`0008` recovered from Drizzle) + `meta/_journal.json`; add new schema changes here |
 | `openapi.blood` | OpenAPI 3.1 document builder + YAML emitter (`--print-openapi`, `--write-openapi <path>`) |
 | `openapi_schemas.blood` | Component schemas: renderer Zod-mirrored inputs + handler response shapes |
 | `handlers.blood` | Channel dispatch table (all 75 API channels + internal `app:stop`) |
@@ -95,8 +97,22 @@ Order used by `resolve_db_path()`:
    installs keep their data and default backups).
 
 `open_database()` sets WAL, `synchronous=NORMAL`, `foreign_keys=ON`,
-`busy_timeout=5000`, 8000 KiB cache and applies the schema with
-`CREATE TABLE/INDEX IF NOT EXISTS` (`bsqlite` refuses `temp_store=MEMORY`).
+`busy_timeout=5000`, 8000 KiB cache (`bsqlite` refuses `temp_store=MEMORY`) and
+runs pending SQL migrations from `migrations/` before returning the connection.
+The migrations folder is resolved in this order: `INVENTORY_MIGRATIONS_DIR`,
+`migrations/` beside the exe, `migrations/` in the working directory, then
+`src/backend/migrations/` in the repo.
+
+Applied migrations are tracked in `__drizzle_migrations` (`hash` = SHA-256 of
+the normalized LF SQL file, `created_at` = journal `when`), compatible with
+databases migrated by the old Drizzle app. Databases created by the earlier
+Blood `CREATE TABLE/INDEX IF NOT EXISTS` bootstrap (all legacy tables present,
+no migration rows) are baselined through the historical set on first open, so
+future migrations still apply to them. To change the schema, add a new
+`migrations/NNNN_tag.sql` (statements separated by `--> statement-breakpoint`)
+and append its tag and strictly increasing epoch-ms `when` to
+`migrations/meta/_journal.json`; never edit an applied migration.
+
 All database work runs on the single pooled connection (`db_pool.blood`);
 never open a second connection while the app is serving — at best it fails
 with `database is locked`.
@@ -104,12 +120,12 @@ with `database is locked`.
 
 ## Build, run and verify
 
-Requires Blood 0.0.28 and, on Windows, LLVM's `clang` on `PATH` (e.g.
+Requires Blood 0.0.30 and, on Windows, LLVM's `clang` on `PATH` (e.g.
 `C:\Program Files\LLVM\bin`). `npm run app:build` at the repo root builds the
 renderer, runs `blood pkg fetch` to populate/verify the locked official Blood
 packages, compiles this backend to `dist/app/Inventory Pro.exe`, patches the PE
-subsystem to GUI and copies `web/`, `icon.ico` and `vcruntime140.dll` beside
-it.
+subsystem to GUI and copies `web/`, `migrations/`, `icon.ico` and
+`vcruntime140.dll` beside it.
 
 ```powershell
 $env:PATH = "C:\Program Files\LLVM\bin;" + $env:PATH
@@ -133,7 +149,8 @@ $env:INVENTORY_WEB_ROOT = "C:\Code\inventory-pro\out\web"
 ```
 
 Useful env vars: `PORT` (first port tried), `HOST` (override bind address),
-`INVENTORY_DATA_DIR`, `INVENTORY_WEB_ROOT`/`WEB_ROOT`, `INVENTORY_NO_OPEN=1`
+`INVENTORY_DATA_DIR`, `INVENTORY_WEB_ROOT`/`WEB_ROOT`,
+`INVENTORY_MIGRATIONS_DIR` (override migrations folder), `INVENTORY_NO_OPEN=1`
 (no browser tab), `INVENTORY_RELAUNCH=1` + `INVENTORY_RELAUNCH_PORT` (+
 `INVENTORY_RELAUNCH_PID` for an in-process restart; internal restart/install
 handover), `INVENTORY_UPDATE_API_URL` (local updater mock),
@@ -143,9 +160,10 @@ Cancel).
 ## Verification status
 
 - `blood check`: ok
-- `blood test`: 18/18 tests pass (handlers, static, math/validators, updater
+- `blood test`: all tests pass (handlers, static, math/validators, updater
   checksum parsing, ZIP compression/round-trip, JSON backup round-trip, Excel
-  backup round-trip, legacy Excel mapping, committed OpenAPI freshness)
+  backup round-trip, legacy Excel mapping, committed OpenAPI freshness,
+  SQL migrations on fresh, legacy and Drizzle databases)
 - Live smoke verified: `/api/health`, all channel groups, static assets with
   br/gzip + cache headers, SPA fallback, 404/405 errors, `backup:quick` XLSX,
   JSON/Excel export+import round-trip, `db:reset`, `app:restart` + `--stop`

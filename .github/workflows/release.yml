@@ -42,11 +42,11 @@ jobs:
       - run: npm ci
       - name: Verify (typecheck, lint, unit tests)
         run: npm run verify:fast
-      - name: Install Blood 0.0.28 toolchain
+      - name: Install Blood 0.0.30 toolchain
         shell: pwsh
         run: |
           irm https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1 -OutFile "$env:RUNNER_TEMP\install-blood.ps1"
-          & "$env:RUNNER_TEMP\install-blood.ps1" -Version 0.0.28 -SkipDoctor
+          & "$env:RUNNER_TEMP\install-blood.ps1" -Version 0.0.30 -SkipDoctor
           "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - name: Ensure LLVM clang
         shell: pwsh

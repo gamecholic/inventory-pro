@@ -88,7 +88,7 @@ fn pick_port() -> Option<PortPick> needs { std.sys.Env, std.sys.Net, std.sys.Clo
     .None
 }
 
-fn try_read_boot_settings(path: str) -> Option<SettingsState> needs { std.sys.Fs } {
+fn try_read_boot_settings(path: str) -> Option<SettingsState> needs { std.sys.Fs, std.sys.Env } {
     let db = open_database(path.clone()) catch {
         e => return .None
     }

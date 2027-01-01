@@ -1,0 +1,293 @@
+namespace inventory_blood_backend
+
+// SQL migration tests: historical Drizzle files must match the schema Blood
+// shipped, existing databases must keep opening, and pending SQL applies once.
+
+fn mig_test_db_path() -> str needs { std.sys.Env } {
+    std.sys.Env.var("INVENTORY_TEST_DB") ?? "..\\..\\databasetest\\inventory.db"
+}
+
+fn mig_mkdir(path: str) needs { std.sys.Fs } {
+    let _ = std.sys.Fs.make_dir_all(path) catch { e => () }
+}
+
+fn mig_write(path: str, text: str) needs { std.sys.Fs } {
+    let _ = std.sys.Fs.write(path, std.bytes.of_str(text)) catch { e => () }
+}
+
+fn mig_cell_text(rs: bsqlite.RowSet, r: u64, c: u64) -> str {
+    match rs.cell(r, c) {
+        .Some(v) => match v {
+            .Null => "<null>"
+            .Int(n) => "${n}"
+            .Real(f) => "${f}"
+            .Text(bytes) => std.text.from_utf8_slice(bytes.view_of()) catch {
+                std.Malformed { .. } => ""
+            }
+            .Blob(_) => "<blob>"
+        }
+        .None => "<none>"
+    }
+}
+
+/// Logical schema signature: table columns, foreign keys and explicit indexes
+/// sorted by name, ignoring SQL formatting and the migrations table itself.
+fn mig_schema_signature(mut db: bsqlite.Database) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out = ""
+    let tables = db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> '__drizzle_migrations' ORDER BY name")?
+    for ti in 0..tables.len() {
+        let name = rs_str(tables, ti, 0)
+        out.push("table:${name}\n")
+        let cols = db.query("PRAGMA table_info(${name})")?
+        for r in 0..cols.len() {
+            out.push("col")
+            for c in 0..6u64 {
+                out.push("|")
+                out.push(mig_cell_text(cols, r, c))
+            }
+            out.push("\n")
+        }
+        let fks = db.query("PRAGMA foreign_key_list(${name})")?
+        for r in 0..fks.len() {
+            out.push("fk")
+            for c in 0..8u64 {
+                out.push("|")
+                out.push(mig_cell_text(fks, r, c))
+            }
+            out.push("\n")
+        }
+        let params: [bsqlite.OwnedVal; 1] = [bsqlite.OwnedVal.text(name.clone())]
+        let indexes = db.query_params("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL ORDER BY name", params)?
+        for ri in 0..indexes.len() {
+            let iname = rs_str(indexes, ri, 0)
+            let isql = rs_str(indexes, ri, 1)
+            let unique = if std.text.contains(isql, "UNIQUE") { "unique" } else { "index" }
+            out.push("idx:${iname}:${unique}")
+            let info = db.query("PRAGMA index_info(${iname})")?
+            for r in 0..info.len() {
+                out.push("|")
+                for c in 0..3u64 {
+                    if c > 0u64 { out.push(",") }
+                    out.push(mig_cell_text(info, r, c))
+                }
+            }
+            out.push("\n")
+        }
+    }
+    out
+}
+
+/// The schema the Blood backend shipped before SQL migration tracking
+/// (the CREATE TABLE/INDEX IF NOT EXISTS statements formerly in db.blood).
+fn bootstrap_legacy_blood_db(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw_trusted(path)?
+    let schema = [
+        "CREATE TABLE IF NOT EXISTS `categories` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `name` text NOT NULL, `description` text, `created_at` text NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS `suppliers` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `company_name` text NOT NULL, `contact_person` text, `phone` text, `email` text, `address` text, `created_at` text NOT NULL, `updated_at` text NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS `expense_categories` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `name` text NOT NULL, `description` text, `created_at` text NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS `expenses` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `date` text NOT NULL, `amount` real NOT NULL, `description` text NOT NULL, `category_id` integer, `payment_method` text DEFAULT 'cash' NOT NULL, `recipient` text, `reference` text, `notes` text, `created_at` text NOT NULL, `updated_at` text NOT NULL, FOREIGN KEY (`category_id`) REFERENCES `expense_categories`(`id`) ON UPDATE no action ON DELETE no action)",
+        "CREATE TABLE IF NOT EXISTS `sales` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `receipt_no` text NOT NULL, `created_at` text NOT NULL, `subtotal` real NOT NULL, `discount` real DEFAULT 0 NOT NULL, `total` real NOT NULL, `payment_method` text NOT NULL, `cash_amount` real, `card_amount` real, `change_amount` real DEFAULT 0 NOT NULL, `status` text DEFAULT 'completed' NOT NULL, `canceled_at` text)",
+        "CREATE TABLE IF NOT EXISTS `sale_items` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `sale_id` integer NOT NULL, `product_id` integer, `product_name` text NOT NULL, `unit` text NOT NULL, `qty` real NOT NULL, `unit_price` real NOT NULL, `line_total` real NOT NULL, `unit_cost` real DEFAULT 0 NOT NULL, FOREIGN KEY (`sale_id`) REFERENCES `sales`(`id`) ON UPDATE no action ON DELETE no action)",
+        "CREATE TABLE IF NOT EXISTS `stock_adjustments` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `product_id` integer, `qty_change` real NOT NULL, `type` text NOT NULL, `reason` text DEFAULT '' NOT NULL, `created_at` text NOT NULL, `cost_price` real, `selling_price` real)",
+        "CREATE TABLE IF NOT EXISTS `settings` (`key` text PRIMARY KEY NOT NULL, `value` text NOT NULL, `updated_at` text NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS `products` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `name` text NOT NULL, `barcode` text, `category_id` integer, `unit` text DEFAULT 'pcs' NOT NULL, `selling_price` real DEFAULT 0 NOT NULL, `cost_price` real DEFAULT 0 NOT NULL, `stock_qty` real DEFAULT 0 NOT NULL, `min_stock` real DEFAULT 5 NOT NULL, `supplier_id` integer, `description` text, `archived_at` text, `created_at` text NOT NULL, `updated_at` text NOT NULL, FOREIGN KEY (`category_id`) REFERENCES `categories`(`id`) ON UPDATE no action ON DELETE no action)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS `products_barcode_unique` ON `products` (`barcode`)",
+        "CREATE INDEX IF NOT EXISTS `products_category_idx` ON `products` (`category_id`)",
+        "CREATE INDEX IF NOT EXISTS `products_supplier_idx` ON `products` (`supplier_id`)",
+        "CREATE INDEX IF NOT EXISTS `products_archived_idx` ON `products` (`archived_at`)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS `sales_receipt_no_unique` ON `sales` (`receipt_no`)",
+        "CREATE INDEX IF NOT EXISTS `sales_created_at_idx` ON `sales` (`created_at`)",
+        "CREATE INDEX IF NOT EXISTS `sales_status_created_idx` ON `sales` (`status`, `created_at`)",
+        "CREATE INDEX IF NOT EXISTS `sale_items_sale_id_idx` ON `sale_items` (`sale_id`)",
+        "CREATE INDEX IF NOT EXISTS `sale_items_product_idx` ON `sale_items` (`product_id`)",
+        "CREATE INDEX IF NOT EXISTS `stock_adjustments_product_idx` ON `stock_adjustments` (`product_id`)",
+        "CREATE INDEX IF NOT EXISTS `stock_adjustments_created_idx` ON `stock_adjustments` (`created_at`)",
+        "CREATE INDEX IF NOT EXISTS `expenses_date_idx` ON `expenses` (`date`)"
+    ]
+    for i in 0..schema.len() {
+        let _ = db.exec(schema[i]) catch {
+            e => {
+                bsqlite.Database.close(move db)
+                fail e
+            }
+        }
+    }
+    db
+}
+
+test "historical migrations produce the legacy Blood schema and Drizzle hashes" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("inventory-migrations-historical-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let legacy_path = std.r#test.TempDir.join(tmp, "legacy.db")?
+        let legacy_db = bootstrap_legacy_blood_db(legacy_path)?
+        defer bsqlite.Database.close(move legacy_db)
+        let legacy_sig = mig_schema_signature(mut legacy_db)?
+
+        let fresh_path = std.r#test.TempDir.join(tmp, "migrated.db")?
+        let db = open_database(fresh_path)?
+        defer bsqlite.Database.close(move db)
+        let fresh_sig = mig_schema_signature(mut db)?
+        assert fresh_sig == legacy_sig
+
+        let rows = db.query("SELECT hash, created_at FROM __drizzle_migrations ORDER BY created_at")?
+        assert rows.len() == 9u64
+        let expected_hashes: [str; 9] = [
+            "8e4361bca0210fc2cae750d8741ec7d0d88e8d6cf339a19840ed91ba3ca2bc03",
+            "d21976cd41f3d2567f9b5abdc15d6b9b82591ed2c24f43f99a819c4ff503600d",
+            "1118d32faf38b30c9478fdc7899f8e6519f10873c650c3f0f379340cd7d7cb8f",
+            "7ea54aad224a2600934109b51b943622a521a102e6d70a7b2eee17326b516b52",
+            "792d0cdb7a42051eaed25b0bf2c4bc0eb538f4750dfdaac93284394c87e554b8",
+            "b3d83a7684c9972fe6761009a441c7005d4694d0fa10647aaa58faf3104d2728",
+            "38f7de364f0e5a516d00194f33ee86496d179f95ffc7897699ac6875444669d4",
+            "93ef3ad2c938b3daf53f10309ad06ce315b97227de20e0a93d4c2fe70fd1bdc7",
+            "02c816dcad53daa70c6387659b9b3a7c63f676914f6c855c124758f7d761ec77"
+        ]
+        let expected_when: [i64; 9] = [
+            1788621234421i64,
+            1788623665784i64,
+            1788626666678i64,
+            1788684485365i64,
+            1788687067917i64,
+            1788687976509i64,
+            1788688837470i64,
+            1788689140468i64,
+            1794051065249i64
+        ]
+        for i in 0..9u64 {
+            assert rs_str(rows, i, 0) == expected_hashes[i]
+            assert rs_i64(rows, i, 1, 0) == expected_when[i]
+        }
+
+        let lines = split_migration_sql("CREATE TABLE a(x int);--> statement-breakpoint\nCREATE TABLE b(y int);")
+        assert lines.len() == 2u64
+        assert lines[0].trim() == "CREATE TABLE a(x int);"
+        assert lines[1].trim() == "CREATE TABLE b(y int);"
+    }
+}
+
+test "existing Drizzle and legacy databases keep data without rerunning migrations" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("inventory-migrations-existing-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        // The checked-in shop test DB was migrated by Drizzle through 0008.
+        let drizzle_path = std.r#test.TempDir.join(tmp, "drizzle.db")?
+        let _ = std.sys.Fs.copy_file(mig_test_db_path(), drizzle_path)?
+        let db = open_database(drizzle_path)?
+        defer bsqlite.Database.close(move db)
+        assert rs_i64(db.query("SELECT COUNT(*) FROM products")?, 0, 0, 0) == 479
+        assert rs_i64(db.query("SELECT COUNT(*) FROM __drizzle_migrations")?, 0, 0, 0) == 9
+
+        // A database created by the previous Blood CREATE TABLE bootstrap.
+        let legacy_path = std.r#test.TempDir.join(tmp, "legacy.db")?
+        {
+            let legacy_db = bootstrap_legacy_blood_db(legacy_path)?
+            defer bsqlite.Database.close(move legacy_db)
+            let _ = legacy_db.exec("INSERT INTO categories (name, description, created_at) VALUES ('Kept', NULL, '2026-01-01T00:00:00.000Z')")?
+        }
+        {
+            let db2 = open_database(legacy_path)?
+            defer bsqlite.Database.close(move db2)
+            assert rs_i64(db2.query("SELECT COUNT(*) FROM categories")?, 0, 0, 0) == 1
+            assert rs_i64(db2.query("SELECT COUNT(*) FROM __drizzle_migrations")?, 0, 0, 0) == 9
+        }
+        {
+            let db3 = open_database(legacy_path)?
+            defer bsqlite.Database.close(move db3)
+            assert rs_i64(db3.query("SELECT COUNT(*) FROM categories")?, 0, 0, 0) == 1
+            assert rs_i64(db3.query("SELECT COUNT(*) FROM __drizzle_migrations")?, 0, 0, 0) == 9
+        }
+    }
+}
+
+test "pending migrations apply once and failed migrations roll back" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("inventory-migrations-pending-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.join(tmp, "migrations")?
+        mig_mkdir(dir)
+        mig_mkdir(join_path(dir, "meta"))
+        mig_write(
+            join_path(dir, "0000_base.sql"),
+            "CREATE TABLE items (id integer PRIMARY KEY AUTOINCREMENT NOT NULL, name text NOT NULL);--> statement-breakpoint\nINSERT INTO items (name) VALUES ('seed');"
+        )
+        mig_write(
+            join_path(dir, "0001_fail.sql"),
+            "CREATE TABLE should_rollback (id integer PRIMARY KEY);--> statement-breakpoint\nINSERT INTO missing_table (x) VALUES (1);"
+        )
+        mig_write(
+            join_path(dir, "meta\\_journal.json"),
+            "{\"version\":\"7\",\"dialect\":\"sqlite\",\"entries\":[{\"idx\":0,\"version\":\"6\",\"when\":100,\"tag\":\"0000_base\",\"breakpoints\":true},{\"idx\":1,\"version\":\"6\",\"when\":200,\"tag\":\"0001_fail\",\"breakpoints\":true}]}"
+        )
+        let db_path = std.r#test.TempDir.join(tmp, "future.db")?
+        let db = bsqlite.Database.open_rw_trusted(db_path)?
+        defer bsqlite.Database.close(move db)
+        let failed = try {
+            apply_migrations(mut db, dir)?
+            false
+        } catch {
+            e => true
+        }
+        assert failed
+        assert !db.is_in_transaction()
+        let rolled_back = db.query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'should_rollback'")?
+        assert rs_i64(rolled_back, 0, 0, 0) == 0
+        assert rs_i64(db.query("SELECT COUNT(*) FROM items")?, 0, 0, 0) == 1
+        assert rs_i64(db.query("SELECT COUNT(*) FROM __drizzle_migrations")?, 0, 0, 0) == 1
+
+        // Fix the broken migration: it retries, then a later open is a no-op.
+        mig_write(
+            join_path(dir, "0001_fail.sql"),
+            "CREATE TABLE should_rollback (id integer PRIMARY KEY);--> statement-breakpoint\nINSERT INTO items (name) VALUES ('later');"
+        )
+        let _ = apply_migrations(mut db, dir)?
+        assert rs_i64(db.query("SELECT COUNT(*) FROM __drizzle_migrations")?, 0, 0, 0) == 2
+        assert rs_i64(db.query("SELECT COUNT(*) FROM items")?, 0, 0, 0) == 2
+        let _ = apply_migrations(mut db, dir)?
+        assert rs_i64(db.query("SELECT COUNT(*) FROM __drizzle_migrations")?, 0, 0, 0) == 2
+        assert rs_i64(db.query("SELECT COUNT(*) FROM items")?, 0, 0, 0) == 2
+        let tracking = db.query("SELECT hash, created_at FROM __drizzle_migrations ORDER BY created_at")?
+        assert rs_str(tracking, 0, 0).len() == 64u64
+        assert rs_i64(tracking, 0, 1, 0) == 100i64
+        assert rs_i64(tracking, 1, 1, 0) == 200i64
+    }
+}
+
+test "legacy database baselines historical migrations and applies a newer one" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("inventory-migrations-upgrade-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let legacy_path = std.r#test.TempDir.join(tmp, "legacy.db")?
+        {
+            let legacy_db = bootstrap_legacy_blood_db(legacy_path)?
+            defer bsqlite.Database.close(move legacy_db)
+            let _ = legacy_db.exec("INSERT INTO categories (name, description, created_at) VALUES ('Kept', NULL, '2026-01-01T00:00:00.000Z')")?
+        }
+
+        let dir = std.r#test.TempDir.join(tmp, "migrations")?
+        mig_mkdir(dir)
+        mig_mkdir(join_path(dir, "meta"))
+        mig_write(
+            join_path(dir, "0008_concerned_black_tarantula.sql"),
+            "CREATE TABLE baseline_must_not_run (id integer PRIMARY KEY);"
+        )
+        mig_write(
+            join_path(dir, "0009_add_notes.sql"),
+            "CREATE TABLE notes (id integer PRIMARY KEY AUTOINCREMENT NOT NULL, body text NOT NULL);"
+        )
+        mig_write(
+            join_path(dir, "meta\\_journal.json"),
+            "{\"version\":\"7\",\"dialect\":\"sqlite\",\"entries\":[{\"idx\":0,\"version\":\"6\",\"when\":1794051065249,\"tag\":\"0008_concerned_black_tarantula\",\"breakpoints\":true},{\"idx\":1,\"version\":\"6\",\"when\":1794051065250,\"tag\":\"0009_add_notes\",\"breakpoints\":true}]}"
+        )
+        let db = bsqlite.Database.open_rw_trusted(legacy_path)?
+        defer bsqlite.Database.close(move db)
+        let _ = apply_migrations(mut db, dir)?
+        assert rs_i64(db.query("SELECT COUNT(*) FROM categories")?, 0, 0, 0) == 1
+        let baseline_ran = db.query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'baseline_must_not_run'")?
+        assert rs_i64(baseline_ran, 0, 0, 0) == 0
+        let notes_exist = db.query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'notes'")?
+        assert rs_i64(notes_exist, 0, 0, 0) == 1
+        assert rs_i64(db.query("SELECT COUNT(*) FROM __drizzle_migrations")?, 0, 0, 0) == 2
+    }
+}

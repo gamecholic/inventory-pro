@@ -1,0 +1,238 @@
+namespace inventory_blood_backend
+
+// ============================================================
+//  Drizzle-style SQL migrations.
+//
+//  Ordered *.sql files live in src/backend/migrations/ with
+//  migrations/meta/_journal.json listing each tag and its
+//  timestamp (the same layout and "--> statement-breakpoint"
+//  separator Drizzle used). Applied migrations are tracked in
+//  __drizzle_migrations by hash and created_at, keeping the
+//  historical Drizzle table compatible with existing databases.
+// ============================================================
+
+// Exact tracking-table DDL emitted by drizzle-orm 0.45's SQLite migrator so
+// the old Bun/Drizzle app and this backend share the same bookkeeping table.
+const MIGRATIONS_TABLE_DDL: str = "CREATE TABLE IF NOT EXISTS \"__drizzle_migrations\" (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at numeric)"
+const MIGRATION_BREAKPOINT: str = "--> statement-breakpoint"
+// The schema Blood shipped with CREATE TABLE/INDEX IF NOT EXISTS matches
+// Drizzle migrations 0000-0008. Existing untracked databases are baselined
+// through this timestamp, then any newer migration applies normally.
+const MIGRATION_BASELINE_WHEN: i64 = 1794051065249i64
+
+struct MigrationEntry {
+    tag: str
+    when: i64
+}
+
+/// Resolve the migrations folder: explicit override, then beside the exe
+/// (installed/packaged app), then the backend working directory (blood test),
+/// then the repo-relative path.
+pub fn resolve_migrations_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.Env.var("INVENTORY_MIGRATIONS_DIR") {
+        .Some(v) => {
+            let t = v.trim()
+            if t.len() > 0u64 { return t.clone() }
+        }
+        .None => {}
+    }
+    let ed = dir_of_exe()
+    if ed.len() > 0u64 {
+        let beside = join_path(ed, "migrations")
+        if std.sys.Fs.exists(join_path(beside.clone(), "meta\\_journal.json")) catch { e => false } {
+            return beside
+        }
+    }
+    if std.sys.Fs.exists("migrations\\meta\\_journal.json") catch { e => false } {
+        return "migrations".clone()
+    }
+    if std.sys.Fs.exists("src\\backend\\migrations\\meta\\_journal.json") catch { e => false } {
+        return "src\\backend\\migrations".clone()
+    }
+    "migrations".clone()
+}
+
+/// Split a migration file on Drizzle's `--> statement-breakpoint` marker.
+/// Empty pieces (including a trailing newline) are dropped.
+pub fn split_migration_sql(sql: str) -> Vec<str> {
+    let parts = std.text.split(sql.clone(), MIGRATION_BREAKPOINT)
+    let out: Vec<str> = []
+    for i in 0..parts.len() {
+        let stmt = parts[i].trim()
+        if stmt.len() > 0u64 { out.push(stmt) }
+    }
+    out
+}
+
+fn migration_normalize_lf(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 13u8 && i + 1u64 < text.len() && text.byte(i + 1u64) == 10u8 {
+            out.push_byte(10u8)
+            i += 2u64
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    out.into_str_lossy()
+}
+
+fn migration_sha256_hex(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let digest = std.crypto.sha256(bytes.view_of())
+    let out = std.bytes.Bytes.new()
+    for i in 0..32u64 {
+        let b = digest[i]
+        let hi = b / 16u8
+        let lo = b % 16u8
+        out.push_byte(if hi < 10u8 { 48u8 + hi } else { 87u8 + hi })
+        out.push_byte(if lo < 10u8 { 48u8 + lo } else { 87u8 + lo })
+    }
+    out.into_str_lossy()
+}
+
+fn load_migration_entries(dir: str) -> Vec<MigrationEntry> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let journal_path = join_path(dir, "meta\\_journal.json")
+    let raw = std.sys.Fs.read_text(journal_path) catch {
+        std.sys.IoError { .. } => fail bsqlite.Error.Io
+        std.Malformed { .. } => fail bsqlite.Error.Corrupt
+    }
+    let root = std.json.Value.parse(raw) catch {
+        std.json.Bad { .. } => fail bsqlite.Error.Corrupt
+    }
+    let entries_val = match field_of(root, "entries") {
+        .Some(v) => v
+        .None => fail bsqlite.Error.Corrupt
+    }
+    if !entries_val.is_array() { fail bsqlite.Error.Corrupt }
+    let out: Vec<MigrationEntry> = []
+    let prev_when: i64 = 0
+    for i in 0..entries_val.len() {
+        let item = match entries_val.at_view(i) {
+            .Some(x) => x.to_owned()
+            .None => fail bsqlite.Error.Corrupt
+        }
+        let tag = match field_of(item, "tag") {
+            .Some(v) => match v.as_str() {
+                .Some(s) => s
+                .None => fail bsqlite.Error.Corrupt
+            }
+            .None => fail bsqlite.Error.Corrupt
+        }
+        let when = match field_of(item, "when") {
+            .Some(v) => match v.as_i64() {
+                .Some(n) => n
+                .None => fail bsqlite.Error.Corrupt
+            }
+            .None => fail bsqlite.Error.Corrupt
+        }
+        if tag.len() == 0u64 || when <= 0i64 || when <= prev_when { fail bsqlite.Error.Corrupt }
+        prev_when = when
+        out.push(MigrationEntry { tag: tag.clone(), when })
+    }
+    out
+}
+
+fn migration_read_file(dir: str, tag: str) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let path = join_path(dir, "${tag}.sql")
+    let raw = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => fail bsqlite.Error.Io
+        std.Malformed { .. } => fail bsqlite.Error.Corrupt
+    }
+    migration_normalize_lf(raw)
+}
+
+fn migration_count(mut db: bsqlite.Database) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query("SELECT COUNT(*) FROM __drizzle_migrations")?
+    if rows.len() == 0u64 { return 0u64 }
+    let n = rs_i64(rows, 0, 0, 0)
+    if n < 0i64 { 0u64 } else { n.to_u64() }
+}
+
+fn migration_last_applied(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query("SELECT created_at FROM __drizzle_migrations ORDER BY created_at DESC LIMIT 1")?
+    if rows.len() == 0u64 { return 0i64 }
+    rs_i64(rows, 0, 0, 0)
+}
+
+fn migration_has_legacy_schema(mut db: bsqlite.Database) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let names: [str; 9] = [
+        "categories",
+        "products",
+        "settings",
+        "suppliers",
+        "sale_items",
+        "sales",
+        "expense_categories",
+        "expenses",
+        "stock_adjustments"
+    ]
+    for i in 0..9 {
+        let params: [bsqlite.OwnedVal; 1] = [bsqlite.OwnedVal.text(names[i].clone())]
+        let rows = db.query_params("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", params)?
+        if rows.len() == 0u64 { return false }
+    }
+    true
+}
+
+fn migration_insert_record(mut db: bsqlite.Database, hash: str, when: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: [bsqlite.OwnedVal; 2] = [bsqlite.OwnedVal.text(hash), bsqlite.OwnedVal.Int(when)]
+    let _ = db.exec_params("INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)", params)?
+}
+
+fn migration_baseline(mut db: bsqlite.Database, dir: str, entries: Vec<MigrationEntry>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    let committed = false
+    defer {
+        if !committed && db.is_in_transaction() {
+            let _ = db.exec("ROLLBACK") catch { e => bsqlite.Outcome { rows: 0, plan: .NoTable, peak_rows: 0 } }
+        }
+    }
+    for i in 0..entries.len() {
+        if entries[i].when <= MIGRATION_BASELINE_WHEN {
+            let sql = migration_read_file(dir, entries[i].tag)?
+            migration_insert_record(mut db, migration_sha256_hex(sql), entries[i].when)?
+        }
+    }
+    let _ = db.exec("COMMIT")?
+    committed = true
+}
+
+fn migration_apply_one(mut db: bsqlite.Database, dir: str, tag: str, when: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let sql = migration_read_file(dir, tag)?
+    let hash = migration_sha256_hex(sql)
+    let statements = split_migration_sql(sql)
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    let committed = false
+    defer {
+        if !committed && db.is_in_transaction() {
+            let _ = db.exec("ROLLBACK") catch { e => bsqlite.Outcome { rows: 0, plan: .NoTable, peak_rows: 0 } }
+        }
+    }
+    for i in 0..statements.len() {
+        let _ = db.exec(statements[i])?
+    }
+    migration_insert_record(mut db, hash, when)?
+    let _ = db.exec("COMMIT")?
+    committed = true
+}
+
+/// Apply all pending migrations from `dir` to `db`. A pre-migration Blood
+/// database (all legacy tables, no tracking rows) is baselined through the
+/// historical Drizzle set first so future migrations can still run on it.
+pub fn apply_migrations(mut db: bsqlite.Database, dir: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let entries = load_migration_entries(dir)?
+    let _ = db.exec(MIGRATIONS_TABLE_DDL)?
+    if migration_count(mut db)? == 0u64 && migration_has_legacy_schema(mut db)? {
+        migration_baseline(mut db, dir, entries)?
+    }
+    let last = migration_last_applied(mut db)?
+    for i in 0..entries.len() {
+        if entries[i].when > last {
+            migration_apply_one(mut db, dir, entries[i].tag, entries[i].when)?
+        }
+    }
+}

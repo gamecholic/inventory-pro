@@ -4,6 +4,7 @@
  *   dist/app/
  *     Inventory Pro.exe   (Blood release build, GUI subsystem)
  *     web/                (renderer build)
+ *     migrations/         (SQL migrations + meta/_journal.json)
  */
 import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -61,7 +62,7 @@ const bloodCandidates = [
 const blood = bloodCandidates.find((p) => existsSync(p)) ?? which('blood')
 if (!blood) {
   throw new Error(
-    'Blood toolchain not found. Install Blood 0.0.28 (https://blood-lang.org) or set BLOOD_BIN to blood.exe.'
+    'Blood toolchain not found. Install Blood 0.0.30 (https://blood-lang.org) or set BLOOD_BIN to blood.exe.'
   )
 }
 const buildEnv: Record<string, string | undefined> = { ...process.env }
@@ -137,6 +138,7 @@ setWindowsGuiSubsystem(exePath)
 
 // 3. Assets the server reads at runtime.
 cpSync(join(root, 'out/web'), join(outDir, 'web'), { recursive: true })
+cpSync(join(bloodDir, 'migrations'), join(outDir, 'migrations'), { recursive: true })
 
 if (existsSync(iconPath)) cpSync(iconPath, join(outDir, 'icon.ico'))
 

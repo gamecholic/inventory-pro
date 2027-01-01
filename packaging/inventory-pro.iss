@@ -55,6 +55,7 @@ Source: "{#SourceDir}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\icon.ico"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\web\*"; DestDir: "{app}\web"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\migrations\*"; DestDir: "{app}\migrations"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\icon.ico"; Check: FileExists(ExpandConstant('{app}\icon.ico'))
@@ -87,6 +88,7 @@ Filename: "{cmd}"; Parameters: "/c taskkill /IM ""{#AppExe}"" /F"; Flags: runhid
 ; The shop database lives in %APPDATA%\Inventory Pro and is intentionally
 ; left alone: uninstalling must never delete business data.
 Type: filesandordirs; Name: "{app}\web"
+Type: filesandordirs; Name: "{app}\migrations"
 ; Update rollback copy (see BackupPreviousExe below), not installed by Inno.
 Type: files; Name: "{app}\{#AppExe}.old"
 

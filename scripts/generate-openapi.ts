@@ -29,7 +29,7 @@ const blood =
   ].find((candidate) => candidate.length > 0 && existsSync(candidate)) ?? which('blood')
 if (!blood) {
   throw new Error(
-    'Blood toolchain not found. Install Blood 0.0.28 (https://blood-lang.org) or set BLOOD_BIN to blood.exe.'
+    'Blood toolchain not found. Install Blood 0.0.30 (https://blood-lang.org) or set BLOOD_BIN to blood.exe.'
   )
 }
 

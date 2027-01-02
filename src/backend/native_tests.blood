@@ -60,7 +60,7 @@ test "JSON backup round-trip restores data and settings" {
         let products = db.query("SELECT COUNT(*) FROM products")?
         assert rs_i64(products, 0, 0, 0) == 479
         let settings = read_settings_state(mut db)?
-        assert settings.business_name == "Bella Hobi Evi"
+        assert settings.business_name == "Test Shop"
         let before_stock: [bsqlite.OwnedVal; 1] = [bsqlite.OwnedVal.Int(4)]
         let stock = db.query_params("SELECT stock_qty FROM products WHERE id = ?", before_stock)?
         assert rs_f64(stock, 0, 0, 0.0) == 995.0
@@ -132,7 +132,7 @@ test "Excel backup round-trip restores data and settings" {
         let products = db.query("SELECT COUNT(*) FROM products")?
         assert rs_i64(products, 0, 0, 0) == 479
         let settings = read_settings_state(mut db)?
-        assert settings.business_name == "Bella Hobi Evi"
+        assert settings.business_name == "Test Shop"
         let before_stock: [bsqlite.OwnedVal; 1] = [bsqlite.OwnedVal.Int(4)]
         let stock = db.query_params("SELECT stock_qty FROM products WHERE id = ?", before_stock)?
         assert rs_f64(stock, 0, 0, 0.0) == 995.0

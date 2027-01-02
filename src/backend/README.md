@@ -136,7 +136,8 @@ blood build --release -o inventory_blood_backend.exe
 ```
 
 Run the Blood commands from `src/backend`. `blood test` reads
-`INVENTORY_TEST_DB` (default `..\..\databasetest\inventory.db`).
+`INVENTORY_TEST_DB` (default `testdata\inventory.db`, a synthetic fixture
+regenerated with `node scripts/make-test-fixture.mjs`).
 
 Run manually against a scratch data dir:
 

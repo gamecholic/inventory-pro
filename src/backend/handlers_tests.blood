@@ -3,7 +3,7 @@ namespace inventory_blood_backend
 // Integration tests against a temp copy of databasetest/inventory.db.
 
 fn test_db_path() -> str needs { std.sys.Env } {
-    std.sys.Env.var("INVENTORY_TEST_DB") ?? "..\\..\\databasetest\\inventory.db"
+    std.sys.Env.var("INVENTORY_TEST_DB") ?? "testdata\\inventory.db"
 }
 
 test "read-only handlers query the SQLite database" {

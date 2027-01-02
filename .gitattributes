@@ -1,0 +1,3 @@
+# Keep the generated OpenAPI contract LF so the backend test matches it on Windows.
+openapi.yaml text eol=lf
+*.db binary

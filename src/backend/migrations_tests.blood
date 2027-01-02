@@ -4,7 +4,7 @@ namespace inventory_blood_backend
 // shipped, existing databases must keep opening, and pending SQL applies once.
 
 fn mig_test_db_path() -> str needs { std.sys.Env } {
-    std.sys.Env.var("INVENTORY_TEST_DB") ?? "..\\..\\databasetest\\inventory.db"
+    std.sys.Env.var("INVENTORY_TEST_DB") ?? "testdata\\inventory.db"
 }
 
 fn mig_mkdir(path: str) needs { std.sys.Fs } {

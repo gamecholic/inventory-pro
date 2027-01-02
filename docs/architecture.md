@@ -104,7 +104,7 @@ Status: [DECIDED] = agreed, not locked. [OPEN] = needs decision.
   the Blood backend (`src/backend/*_tests.blood`: handlers, static path rules,
   math/validators, updater checksum parsing, JSON/Excel backup round-trips,
   legacy workbook mapping, committed OpenAPI freshness; uses
-  `INVENTORY_TEST_DB` or `databasetest/inventory.db`); Playwright for E2E
+  `INVENTORY_TEST_DB` or `src/backend/testdata/inventory.db`); Playwright for E2E
   (`npm run test:e2e`) against the real Blood exe, with every request/response
   validated against `openapi.yaml` via Ajv. `npm run test:e2e` runs
   `app:build` first; `e2e/fixtures.ts` spawns `dist/app/Inventory Pro.exe` with

@@ -3,6 +3,7 @@ out/
 dist/
 *.db
 *.db-journal
+!src/backend/testdata/inventory.db
 .DS_Store
 Thumbs.db
 playwright-report/
